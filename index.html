@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#17110c" />
+    <title>領主之誓 — 中世紀城塞</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Noto+Serif+TC:wght@500;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
+    <link rel="stylesheet" href="./styles/game.css" />
+    <link rel="stylesheet" href="./styles/map.css" />
+    <script type="importmap">
+      {
+        "imports": {
+          "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+          "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/",
+          "three/addons/lines/LineMaterial.js": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/lines/LineMaterial.js",
+          "three/addons/lines/LineSegmentsGeometry.js": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/lines/LineSegmentsGeometry.js",
+          "recast-navigation": "https://esm.sh/recast-navigation@0.43.1",
+          "@recast-navigation/three": "https://esm.sh/@recast-navigation/three@0.43.1?external=three"
+        }
+      }
+    </script>
+    <script type="module" src="./src/ui/loading.js"></script>
+  </head>
+  <body>
+    <main class="game-shell">
+      <div id="game" aria-label="領主之誓 3D 遊戲場景"></div>
+      <canvas id="thought-bubbles" aria-hidden="true"></canvas>
+      <div class="vignette" aria-hidden="true"></div>
+
+      <header class="topbar">
+        <a class="brand" href="#" aria-label="領主之誓首頁">
+          <span class="brand-mark" aria-hidden="true"><span>♜</span></span>
+          <span>OATH OF THE LORD <span class="brand-divider">/</span> 領主之誓</span>
+        </a>
+        <div class="topbar-status">
+          <div class="territory-population">領地平民 <strong id="territory-population">--</strong></div>
+          <div class="topbar-note">
+            <span class="status-dot"></span>
+            <div class="roster-content">
+              <span id="npc-roster">27 名領主派 · 1 名工匠 · 1 名廚師 · 2000m × 2000m</span>
+              <div id="outlying-garrison-roster" aria-label="外圍城塞守軍"></div>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <div class="performance-card hud-card" aria-label="NPC 效能測試">
+        <div class="eyebrow"><span>場景負載</span><span id="npc-count">47 NPC</span></div>
+        <div class="performance-reading"><strong id="fps-value">--</strong><span class="fps-unit">FPS</span><span id="fps-state">準備中</span></div>
+        <div class="fps-track"><span id="fps-meter"></span></div>
+      </div>
+
+      <div id="heading-indicator" class="heading-indicator" aria-label="目前朝向">
+        <strong id="heading-label">北</strong>
+      </div>
+
+      <div id="gate-prompt" class="gate-prompt" hidden>
+        <kbd>E</kbd><span id="gate-prompt-label">開啟城門</span>
+      </div>
+
+      <button id="map-return-button" class="map-return-button" type="button" hidden>
+        <span class="map-return-icon" aria-hidden="true">↙</span>
+        <span>返回遊戲</span>
+      </button>
+      <div id="map-drag-hint" class="map-drag-hint" hidden>
+        <span class="mouse-icon" aria-hidden="true"></span>
+        <span>按住滑鼠左鍵拖曳地圖 · 滾輪縮放 · 測試模式雙擊空地傳送</span>
+      </div>
+      <div id="map-player-marker" class="map-player-marker" hidden aria-label="玩家位置與朝向">
+        <svg viewBox="0 0 40 48" aria-hidden="true">
+          <path d="M20 2 36 43 24 34H16L4 43Z"></path>
+        </svg>
+      </div>
+      <div id="map-castle-marker" class="map-castle-marker" hidden aria-label="北境城塞目前派系">
+        <span class="map-castle-pole" aria-hidden="true"></span>
+        <img id="map-castle-banner" alt="">
+        <strong id="map-castle-faction">領主派</strong>
+      </div>
+
+      <div class="crosshair" aria-hidden="true"><span></span></div>
+
+      <div class="player-health-hud">
+        <div class="player-health-reading"><span>領主生命</span><strong id="player-health">--</strong></div>
+        <progress id="player-health-bar" max="1" value="1" aria-label="領主生命值"></progress>
+      </div>
+
+      <footer class="bottom-bar">
+        <div class="region-label"><span>座標</span><strong id="coordinates">00 · 00</strong></div>
+      </footer>
+
+      <section id="overlay" class="overlay">
+        <div class="overlay-test-notice">目前遊戲僅測試階段，不會有好體驗</div>
+        <div class="overlay-card">
+          <div class="title-copyright">© 2026 JayLeeBro 個人製作</div>
+          <div class="overlay-kicker"><span class="kicker-line"></span> 中世紀領主 <span class="kicker-line"></span></div>
+          <div class="title-emblems">
+            <div class="title-crest" aria-hidden="true"><span>領</span></div>
+            <img id="title-lord-banner" class="title-lord-banner" alt="領主派系旗幟">
+          </div>
+          <h1 id="overlay-title">領主之誓<br /><span>守護你的封地</span></h1>
+          <p id="overlay-copy">各處狼煙再起，四處皆是險境。<br />巡視領地、守護人民、城塞防守、探索四方，發揮你的領主精神。</p>
+          <div class="overlay-actions">
+            <button id="start-button" class="start-button" type="button">
+              <span id="button-label">開始遊戲</span><span class="button-arrow" aria-hidden="true">◆</span>
+            </button>
+            <button id="unstick-button" class="start-button unstick-button" type="button" hidden>
+              <span>卡住脫離</span><span class="button-arrow" aria-hidden="true">↗</span>
+            </button>
+            <button id="title-screen-button" class="start-button unstick-button title-screen-button" type="button" hidden>
+              <span>返回標題畫面</span><span class="button-arrow" aria-hidden="true">⌂</span>
+            </button>
+          </div>
+          <button id="settings-button" class="settings-button" type="button">設定</button>
+          <button id="controls-button" class="settings-button controls-button" type="button">操作提示</button>
+        </div>
+        <div class="overlay-index"><span>你的領地</span><strong>中央城塞</strong></div>
+      </section>
+
+      <dialog id="start-confirmation-dialog" class="settings-dialog start-confirmation-dialog" aria-labelledby="start-confirmation-title">
+        <h2 id="start-confirmation-title">領主的使命</h2>
+        <p class="start-confirmation-copy">你現在是一位領主，保護好你的人民並努力生存，你的城塞是你的命根子據點。人民全死（不含廚師與工匠）、領主戰死、城塞被佔領  任何一個成立遊戲即宣告失敗，若佔領所有城塞遊戲可以勝利，不過可以先隨意體驗遊戲就好，畢竟目前還只是測試階段。</p>
+        <div class="settings-actions">
+          <button id="start-confirmation-button" class="start-confirmation-button" type="button">確定</button>
+        </div>
+      </dialog>
+
+      <dialog id="controls-dialog" class="settings-dialog controls-dialog" aria-labelledby="controls-title">
+        <h2 id="controls-title">操作提示</h2>
+        <dl class="controls-list">
+          <dt><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> / 方向鍵</dt><dd>移動</dd>
+          <dt><kbd>Shift</kbd></dt><dd>加速移動</dd>
+          <dt><kbd>Space</kbd></dt><dd>跳躍</dd>
+          <dt>移動滑鼠</dt><dd>環顧四周</dd>
+          <dt><kbd>E</kbd></dt><dd>互動、開關城門、使用梯子或寶箱</dd>
+          <dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>拔出或收起劍／弩（先從領主大廳寶箱領取）</dd>
+          <dt><kbd>0</kbd></dt><dd>拿出或收起火把</dd>
+          <dt>滑鼠左鍵</dt><dd>揮劍或射弩</dd>
+          <dt>按住滑鼠右鍵</dt><dd>持劍格擋正面近戰攻擊</dd>
+          <dt><kbd>M</kbd></dt><dd>開啟或關閉地圖</dd>
+          <dt><kbd>Esc</kbd></dt><dd>暫停遊戲</dd>
+        </dl>
+        <div class="settings-actions">
+          <button id="controls-close" type="button">關閉</button>
+        </div>
+      </dialog>
+
+      <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
+        <form id="settings-form">
+          <h2 id="settings-title">設定</h2>
+          <div class="settings-grid">
+            <label for="music-volume"><span>音樂</span><output id="music-volume-value">50%</output></label>
+            <input id="music-volume" type="range" min="0" max="100" value="50" />
+            <label for="effects-volume"><span>音效</span><output id="effects-volume-value">50%</output></label>
+            <input id="effects-volume" type="range" min="0" max="100" value="50" />
+            <label for="view-distance"><span>NPC 視野距離</span><output id="view-distance-value">100 m</output></label>
+            <input id="view-distance" type="range" min="50" max="300" step="5" value="100" />
+            <p class="settings-note">超出距離的 NPC 模型與戰鬥特效會停止渲染，降低記憶體與畫面更新負載。</p>
+            <p id="settings-error" class="settings-error" role="alert" hidden>設定無法完整儲存，請檢查瀏覽器儲存空間後重試。</p>
+          </div>
+          <div class="settings-actions">
+            <button id="settings-cancel" type="button">取消</button>
+            <button type="submit">確定</button>
+          </div>
+        </form>
+      </dialog>
+
+      <section id="recruitment-picker" class="banner-picker recruitment-picker" aria-labelledby="recruitment-title" hidden>
+        <div class="banner-picker-card recruitment-picker-card">
+          <div class="banner-picker-heading">
+            <div>
+              <span class="banner-picker-kicker">中央城塞徵兵處</span>
+              <h2 id="recruitment-title">徵召隨行士兵</h2>
+              <p>選擇兵種，每次招募一位士兵跟隨領主。</p>
+            </div>
+            <button type="button" class="banner-picker-close" data-recruit-close aria-label="關閉徵兵選單">×</button>
+          </div>
+          <div class="recruitment-summary">
+            <span>可徵兵 <strong id="recruitment-available">3</strong></span>
+            <span>隨行士兵 <strong id="recruitment-count">0 / 8</strong></span>
+          </div>
+          <div class="recruitment-options" aria-label="選擇兵種">
+            <button type="button" data-recruit-weapon="0">劍兵</button>
+            <button type="button" data-recruit-weapon="1">槍兵</button>
+            <button type="button" data-recruit-weapon="2">弩兵</button>
+            <button type="button" data-recruit-weapon="3">弓兵</button>
+          </div>
+          <p id="recruitment-status" class="recruitment-status" role="status"></p>
+        </div>
+      </section>
+
+      <section id="banner-picker" class="banner-picker" aria-label="選擇領主旗幟" hidden>
+        <div class="banner-picker-card">
+          <div class="banner-picker-heading">
+            <div>
+              <span class="banner-picker-kicker">領主城堡軍旗</span>
+              <h2>選擇你的紋章</h2>
+              <p>準心對準城堡旗幟即可按 E 更換樣式。</p>
+            </div>
+            <button id="banner-picker-close" class="banner-picker-close" type="button" aria-label="關閉旗幟選單">×</button>
+          </div>
+          <div id="banner-pattern-grid" class="banner-pattern-grid"></div>
+          <div class="banner-picker-footer">
+            <span id="banner-selection-label">目前旗幟：赤地王冠</span>
+            <button id="banner-picker-cancel" class="banner-picker-cancel" type="button">返回遊戲</button>
+          </div>
+        </div>
+      </section>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+      <div id="loading" class="loading" role="status" aria-live="polite">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <div class="loading-copy">
+          <div id="loading-label">正在下載遊戲程式…</div>
+          <div
+            id="loading-progress"
+            class="loading-progress-track"
+            role="progressbar"
+            aria-label="領地載入進度"
+            aria-valuemin="0"
+            aria-valuemax="8"
+            aria-valuetext="正在下載遊戲程式"
+          >
+            <span id="loading-progress-fill"></span>
+          </div>
+        </div>
+        <span id="loading-count" class="loading-count">準備中</span>
+      </div>
+    </main>
+  </body>
+</html>
