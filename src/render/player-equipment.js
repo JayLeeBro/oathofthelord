@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
-export function setPlayerHandsVisible(playerHands, visible) {
-  for (const hand of playerHands) hand.visible = visible;
+export function setPlayerArmPartsVisible(playerArmParts, visible) {
+  for (const part of playerArmParts) part.visible = visible;
 }
 
 export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, soldierCrossbow, playerSword = null) {

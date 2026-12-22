@@ -189,7 +189,7 @@ import {
 } from "../entities/player-equipment.js";
 import {
   createPlayerEquipmentVisuals,
-  setPlayerHandsVisible,
+  setPlayerArmPartsVisible,
 } from "../render/player-equipment.js";
 import {
   FACTION_EXPEDITION_POLICY,
@@ -5102,6 +5102,7 @@ player.add(lordGreatHelm);
 const playerLegs = [];
 const playerArms = [];
 const playerHands = [];
+const playerArmParts = [];
 const playerEquipment = createPlayerEquipment();
 const playerBoltHit = { target: null, fraction: Infinity };
 const playerBoltDirection = new THREE.Vector3();
@@ -5145,14 +5146,17 @@ for (const side of [-1, 1]) {
   pauldron.position.set(0, -0.04, -0.015);
   pauldron.castShadow = true;
   arm.add(pauldron);
+  playerArmParts.push(pauldron);
   const sleeve = new THREE.Mesh(new THREE.CapsuleGeometry(0.105, 0.48, 4, 8), lordClothMaterial);
   sleeve.position.y = -0.28;
   sleeve.castShadow = true;
   arm.add(sleeve);
+  playerArmParts.push(sleeve);
   const bracer = new THREE.Mesh(new THREE.CapsuleGeometry(0.108, 0.2, 4, 7), lordArmorMaterial);
   bracer.position.y = -0.36;
   bracer.castShadow = true;
   arm.add(bracer);
+  playerArmParts.push(bracer);
   const hand = new THREE.Mesh(
     new THREE.SphereGeometry(0.08, 8, 6),
     new THREE.MeshStandardMaterial({
@@ -5163,6 +5167,7 @@ for (const side of [-1, 1]) {
   hand.position.set(0, -0.59, 0);
   hand.castShadow = true;
   arm.add(hand);
+  playerArmParts.push(hand);
   player.add(arm);
   playerArms.push(arm);
   playerHands.push(hand);
@@ -28124,7 +28129,7 @@ function update(delta, failsafeDelta = delta) {
   }
   const crossbowInHand = playerEquipment.crossbow && playerSwordTransitionTimer <= 0;
   const firstPersonEquipment = !thirdPersonView && !godMapViewActive;
-  setPlayerHandsVisible(playerHands, thirdPersonView);
+  setPlayerArmPartsVisible(playerArmParts, thirdPersonView);
   playerEquipmentVisuals.viewGuardSword.visible = firstPersonEquipment && playerGuarding;
   playerEquipmentVisuals.crossbow.visible = crossbowInHand && !firstPersonEquipment;
   playerEquipmentVisuals.viewCrossbow.visible = crossbowInHand && firstPersonEquipment;

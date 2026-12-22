@@ -115,13 +115,13 @@ test("first-person torch avoids depth clipping without changing the world torch"
   assert.equal(firstPersonMaterial.disposed, true);
 });
 
-test("player hands can be hidden in first person and restored in third person", () => {
-  const hands = [new Mesh(new Geometry(), new Material({})), new Mesh(new Geometry(), new Material({}))];
-  const setVisible = loadFactory("../src/render/player-equipment.js", "setPlayerHandsVisible");
-  setVisible(hands, false);
-  assert.ok(hands.every((hand) => hand.visible === false));
-  setVisible(hands, true);
-  assert.ok(hands.every((hand) => hand.visible === true));
+test("player arm parts can be hidden in first person and restored in third person", () => {
+  const parts = Array.from({ length: 8 }, () => new Mesh(new Geometry(), new Material({})));
+  const setVisible = loadFactory("../src/render/player-equipment.js", "setPlayerArmPartsVisible");
+  setVisible(parts, false);
+  assert.ok(parts.every((part) => part.visible === false));
+  setVisible(parts, true);
+  assert.ok(parts.every((part) => part.visible === true));
 });
 
 test("player uses soldier crossbow parts and holds it with both hands", () => {
