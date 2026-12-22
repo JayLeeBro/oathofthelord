@@ -24,6 +24,29 @@
     </script>
     <script type="module">
       const moduleUrlCache = new Map();
+      const loadingProgressSteps = 8;
+
+      window.updateLoadingProgress = (step, message) => {
+        const progress = document.querySelector("#loading-progress");
+        const progressFill = document.querySelector("#loading-progress-fill");
+        const progressLabel = document.querySelector("#loading-label");
+        const progressCount = document.querySelector("#loading-count");
+        if (!progress || !progressFill || !progressLabel || !progressCount) {
+          return Promise.resolve();
+        }
+
+        const completedSteps = Math.max(
+          0,
+          Math.min(loadingProgressSteps, Math.floor(step)),
+        );
+        const percentage = (completedSteps / loadingProgressSteps) * 100;
+        progressLabel.textContent = message;
+        progressCount.textContent = `${completedSteps} / ${loadingProgressSteps}`;
+        progress.setAttribute("aria-valuenow", String(completedSteps));
+        progressFill.style.width = `${percentage}%`;
+
+        return new Promise((resolve) => window.setTimeout(resolve, 20));
+      };
 
       async function createLocalModuleUrl(moduleUrl) {
         if (moduleUrlCache.has(moduleUrl)) {
@@ -69,13 +92,21 @@
       }
 
       const gameUrl = new URL("./game.js", window.location.href).href;
-      import(await createLocalModuleUrl(gameUrl)).catch((error) => {
-        console.error("Unable to start the game.", error);
-        const loading = document.querySelector("#loading");
-        if (loading) {
-          loading.textContent = "領地載入失敗，請重新整理預覽頁面。";
+      async function startGame() {
+        try {
+          const entryModuleUrl = await createLocalModuleUrl(gameUrl);
+          await window.updateLoadingProgress(1, "遊戲模組載入完成");
+          await import(entryModuleUrl);
+        } catch (error) {
+          console.error("Unable to start the game.", error);
+          const loading = document.querySelector("#loading");
+          if (loading) {
+            loading.textContent = "領地載入失敗，請重新整理預覽頁面。";
+          }
         }
-      });
+      }
+
+      startGame();
     </script>
   </head>
   <body>
@@ -264,7 +295,24 @@
       </section>
 
       <div id="toast" class="toast" role="status" aria-live="polite"></div>
-      <div id="loading" class="loading"><span></span>領地載入中…</div>
+      <div id="loading" class="loading" role="status" aria-live="polite">
+        <span class="loading-spinner" aria-hidden="true"></span>
+        <div class="loading-copy">
+          <div id="loading-label">領地載入中…</div>
+          <div
+            id="loading-progress"
+            class="loading-progress-track"
+            role="progressbar"
+            aria-label="領地載入進度"
+            aria-valuemin="0"
+            aria-valuemax="8"
+            aria-valuenow="0"
+          >
+            <span id="loading-progress-fill"></span>
+          </div>
+        </div>
+        <span id="loading-count" class="loading-count">0 / 8</span>
+      </div>
     </main>
   </body>
 </html>

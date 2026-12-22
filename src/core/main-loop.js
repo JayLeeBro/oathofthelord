@@ -1061,6 +1061,7 @@ function resizeThoughtCanvas() {
 }
 
 resizeThoughtCanvas();
+await window.updateLoadingProgress(2, "正在建立天空與光照");
 
 const hemisphereLight = new THREE.HemisphereLight("#e3f2e7", "#807d64", 2.1);
 scene.add(hemisphereLight);
@@ -1649,6 +1650,7 @@ const terrainSystem = createTerrainSystem({
 const getTerrainHeight = terrainSystem.getTerrainHeight;
 
 const groundGeometry = new THREE.PlaneGeometry(worldSize, worldSize, 320, 320);
+await window.updateLoadingProgress(2, "正在生成地形");
 const groundPositions = groundGeometry.attributes.position;
 const groundColors = [];
 const grassDark = new THREE.Color("#526b3f");
@@ -1726,6 +1728,7 @@ const rainWeather = createRainWeather(scene, {
   ceiling: 44,
 });
 rainWeather?.setIntensity(weather.rainIntensity);
+await window.updateLoadingProgress(3, "地形完成，正在建造城牆與樓梯");
 
 const random = seededRandom(2026);
 
@@ -2686,6 +2689,7 @@ stairFlights.push(
 
 scene.add(stairGroup);
 scene.add(farStairGroup);
+await window.updateLoadingProgress(4, "城牆與樓梯完成，正在建造塔樓與城門");
 
 const towerMaterial = new THREE.MeshStandardMaterial({ color: "#706b61", roughness: 0.94 });
 const towerBodyHeight = 30 * fortificationScale;
@@ -3391,6 +3395,7 @@ const centralTowerLadderTorches = createCentralTowerLadderTorches({
 });
 scene.add(centralTowerLadderTorches.root);
 torchFlames.push(...centralTowerLadderTorches.flames);
+await window.updateLoadingProgress(5, "塔樓與城門完成，正在建造中央城堡");
 
 function addWallTorch(
   parent,
@@ -4738,6 +4743,7 @@ const settlementPackage = createCastleVillagePackage({
     });
   },
 });
+await window.updateLoadingProgress(5, "正在建造中央聚落與周邊城塞");
 const villageWorkPoints = settlementPackage.workPoints;
 const recruitmentFurniture = createRecruitmentStation();
 recruitmentFurniture.root.position.set(
@@ -4782,6 +4788,7 @@ const villageWorkPointsForOffscreen = villageWorkPoints.map((point) => ({
   scale: point.scale,
   depth: point.depth,
 }));
+await window.updateLoadingProgress(6, "中央聚落完成，正在配置周邊領地");
 const outlyingCastles = createOutlyingCastleSystem({
   layouts: OUTLYING_CASTLE_LAYOUTS,
   getTerrainHeight,
@@ -4843,6 +4850,7 @@ function registerBanditCamp(location) {
   };
 }
 const banditCamps = banditCampLocations.map(registerBanditCamp);
+await window.updateLoadingProgress(7, "周邊領地完成，正在編譯場景");
 const banditCampReplenishment = createBanditCampReplenishment();
 const citizenReplenishment = createCitizenReplenishment();
 let citizenSpawnRetryRemaining = 0;
@@ -28427,5 +28435,6 @@ window.addEventListener("resize", () => {
 
 renderer.compile(scene, camera);
 renderer.render(scene, camera);
+await window.updateLoadingProgress(8, "領地載入完成");
 loading.classList.add("done");
 animate();
