@@ -1,0 +1,4 @@
+player-hit-1.wav, player-hit-2.wav, player-hit-3.wav:
+"Male Grunt/Yelling sounds" by HaelDB, files 3grunt3.wav through 3grunt5.wav.
+Source: https://opengameart.org/content/male-gruntyelling-sounds
+License: CC0 1.0, https://creativecommons.org/publicdomain/zero/1.0/
