@@ -7,7 +7,7 @@
     <title>領主之誓 — 中世紀城塞</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Noto+Serif+TC:wght@500;600;700;800;900&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@500;600;700&family=Noto+Serif+TC:wght@500;600;700;800;900&display=swap" rel="stylesheet" media="print" onload="this.media='all'" />
     <link rel="stylesheet" href="./styles/game.css" />
     <link rel="stylesheet" href="./styles/map.css" />
     <script type="importmap">
@@ -22,92 +22,7 @@
         }
       }
     </script>
-    <script type="module">
-      const moduleUrlCache = new Map();
-      const loadingProgressSteps = 8;
-
-      window.updateLoadingProgress = (step, message) => {
-        const progress = document.querySelector("#loading-progress");
-        const progressFill = document.querySelector("#loading-progress-fill");
-        const progressLabel = document.querySelector("#loading-label");
-        const progressCount = document.querySelector("#loading-count");
-        if (!progress || !progressFill || !progressLabel || !progressCount) {
-          return Promise.resolve();
-        }
-
-        const completedSteps = Math.max(
-          0,
-          Math.min(loadingProgressSteps, Math.floor(step)),
-        );
-        const percentage = (completedSteps / loadingProgressSteps) * 100;
-        progressLabel.textContent = message;
-        progressCount.textContent = `${completedSteps} / ${loadingProgressSteps}`;
-        progress.setAttribute("aria-valuenow", String(completedSteps));
-        progressFill.style.width = `${percentage}%`;
-
-        return new Promise((resolve) => window.setTimeout(resolve, 20));
-      };
-
-      async function createLocalModuleUrl(moduleUrl) {
-        if (moduleUrlCache.has(moduleUrl)) {
-          return moduleUrlCache.get(moduleUrl);
-        }
-
-        const responsePromise = fetch(moduleUrl, { cache: "no-store" }).then(
-          async (response) => {
-            if (!response.ok) {
-              throw new Error(
-                `Unable to load ${moduleUrl}: ${response.status}`,
-              );
-            }
-            let source = await response.text();
-            const importPattern =
-              /(\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)(["'])(\.{1,2}\/[^"']+)\2/g;
-            const replacements = [];
-            for (const match of source.matchAll(importPattern)) {
-              const dependencyUrl = new URL(match[3], moduleUrl).href;
-              replacements.push({
-                full: match[0],
-                prefix: match[1],
-                quote: match[2],
-                dependencyUrl,
-              });
-            }
-            for (const replacement of replacements) {
-              const dependencyModuleUrl = await createLocalModuleUrl(
-                replacement.dependencyUrl,
-              );
-              source = source.replace(
-                replacement.full,
-                `${replacement.prefix}${replacement.quote}${dependencyModuleUrl}${replacement.quote}`,
-              );
-            }
-            return URL.createObjectURL(
-              new Blob([source], { type: "text/javascript" }),
-            );
-          },
-        );
-        moduleUrlCache.set(moduleUrl, responsePromise);
-        return responsePromise;
-      }
-
-      const gameUrl = new URL("./game.js", window.location.href).href;
-      async function startGame() {
-        try {
-          const entryModuleUrl = await createLocalModuleUrl(gameUrl);
-          await window.updateLoadingProgress(1, "遊戲模組載入完成");
-          await import(entryModuleUrl);
-        } catch (error) {
-          console.error("Unable to start the game.", error);
-          const loading = document.querySelector("#loading");
-          if (loading) {
-            loading.textContent = "領地載入失敗，請重新整理預覽頁面。";
-          }
-        }
-      }
-
-      startGame();
-    </script>
+    <script type="module" src="./src/ui/loading.js"></script>
   </head>
   <body>
     <main class="game-shell">
@@ -298,7 +213,7 @@
       <div id="loading" class="loading" role="status" aria-live="polite">
         <span class="loading-spinner" aria-hidden="true"></span>
         <div class="loading-copy">
-          <div id="loading-label">領地載入中…</div>
+          <div id="loading-label">正在下載遊戲程式…</div>
           <div
             id="loading-progress"
             class="loading-progress-track"
@@ -306,12 +221,12 @@
             aria-label="領地載入進度"
             aria-valuemin="0"
             aria-valuemax="8"
-            aria-valuenow="0"
+            aria-valuetext="正在下載遊戲程式"
           >
             <span id="loading-progress-fill"></span>
           </div>
         </div>
-        <span id="loading-count" class="loading-count">0 / 8</span>
+        <span id="loading-count" class="loading-count">準備中</span>
       </div>
     </main>
   </body>

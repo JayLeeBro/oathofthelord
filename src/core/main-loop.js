@@ -248,6 +248,8 @@ import {
   OUTLYING_GARRISON_TOTAL,
 } from "../entities/outlying-castle-garrison.js";
 
+await window.updateLoadingProgress(1, "遊戲程式載入完成");
+
 const {
   mount,
   overlay,
@@ -1657,6 +1659,7 @@ const grassDark = new THREE.Color("#526b3f");
 const grassLight = new THREE.Color("#78945a");
 const earthTint = new THREE.Color("#7f7651");
 const vertexColor = new THREE.Color();
+let terrainSliceStarted = performance.now();
 for (let index = 0; index < groundPositions.count; index += 1) {
   const x = groundPositions.getX(index);
   const z = -groundPositions.getY(index);
@@ -1673,6 +1676,10 @@ for (let index = 0; index < groundPositions.count; index += 1) {
     Math.max(0, Math.sin(x * 0.17 + z * 0.11) - 0.82) * 0.35;
   vertexColor.lerp(earthTint, exposedSoil);
   groundColors.push(vertexColor.r, vertexColor.g, vertexColor.b);
+  if ((index & 2047) === 2047 && performance.now() - terrainSliceStarted >= 8) {
+    await window.yieldForLoadingWork();
+    terrainSliceStarted = performance.now();
+  }
 }
 groundGeometry.setAttribute(
   "color",
@@ -4590,6 +4597,7 @@ function updateCastleBannerMaterial() {
   previousMap?.dispose();
 }
 
+let bannerSliceStarted = performance.now();
 for (const [index, pattern] of castleBannerPatterns.entries()) {
   const button = document.createElement("button");
   button.type = "button";
@@ -4608,6 +4616,13 @@ for (const [index, pattern] of castleBannerPatterns.entries()) {
   button.append(preview, name);
   button.addEventListener("click", () => updateCastleBannerSelection(index));
   bannerPatternGrid.append(button);
+  if ((index + 1) % 4 === 0) {
+    await window.updateLoadingProgress(5, `正在製作城堡旗幟 ${index + 1} / ${castleBannerPatterns.length}`);
+    bannerSliceStarted = performance.now();
+  } else if (performance.now() - bannerSliceStarted >= 8) {
+    await window.yieldForLoadingWork();
+    bannerSliceStarted = performance.now();
+  }
 }
 bannerSelectionLabel.textContent = `目前旗幟：${castleBannerPatterns[selectedCastleBannerPattern].name}`;
 updateCastleBannerSelection(selectedCastleBannerPattern, false);
@@ -4796,6 +4811,7 @@ const outlyingCastles = createOutlyingCastleSystem({
   bannerPatterns: castleBannerPatterns,
   maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
 });
+await window.yieldForLoadingWork();
 const outlyingCastlesById = new Map(
   outlyingCastles.map((castle) => [castle.id, castle]),
 );
@@ -4806,6 +4822,7 @@ const { groups: treeGroups, locations: treeLocations, obstacles: treeObstacles }
   sceneObjectRegistry.registerSceneObject,
   villageWorkPoints,
 );
+await window.yieldForLoadingWork();
 const banditCampCastles = [
   { x: 0, z: 0, clearance: wallEdge + 80 },
   ...outlyingCastles.map((castle) => ({
@@ -4850,7 +4867,7 @@ function registerBanditCamp(location) {
   };
 }
 const banditCamps = banditCampLocations.map(registerBanditCamp);
-await window.updateLoadingProgress(7, "周邊領地完成，正在編譯場景");
+await window.updateLoadingProgress(7, "周邊領地完成，正在建立角色與導航");
 const banditCampReplenishment = createBanditCampReplenishment();
 const citizenReplenishment = createCitizenReplenishment();
 let citizenSpawnRetryRemaining = 0;
@@ -11870,10 +11887,7 @@ function createNPCOffscreenWorkerPool() {
   let nextRetirementId = 0;
   const workers = Array.from({ length: workerCount }, () =>
     new Worker(
-      new URL(
-        "./src/workers/npc-offscreen-worker.js",
-        document.baseURI,
-      ),
+      new URL("../workers/npc-offscreen-worker.js", import.meta.url),
       { type: "module" },
     )
   );
@@ -12121,10 +12135,7 @@ function updateNPCPathLine(npc) {
 }
 
 if (typeof Worker !== "undefined") {
-  npcPathWorker = new Worker(new URL(
-    "./src/workers/npc-path-worker.js",
-    document.baseURI,
-  ), {
+  npcPathWorker = new Worker(new URL("../workers/npc-path-worker.js", import.meta.url), {
     type: "module",
   });
   sendStaticObstacles(npcPathWorker, [
@@ -27528,8 +27539,6 @@ createSettingsDialog({
     return true;
   },
 });
-startTitleMusic();
-
 function updateSoldierTorchLights() {
   const cameraLightingDistance = 45;
   const nearbyTorchSoldiers = npcCrowd
@@ -28433,8 +28442,10 @@ window.addEventListener("resize", () => {
   resizeThoughtCanvas();
 });
 
-renderer.compile(scene, camera);
+await window.updateLoadingProgress(7, "正在編譯場景");
+await renderer.compileAsync(scene, camera);
 renderer.render(scene, camera);
 await window.updateLoadingProgress(8, "領地載入完成");
 loading.classList.add("done");
+startTitleMusic();
 animate();

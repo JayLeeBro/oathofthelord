@@ -1,10 +1,9 @@
-const recordings = [
-  "./assets/audio/player-hit-1.wav",
-  "./assets/audio/player-hit-2.wav",
-  "./assets/audio/player-hit-3.wav",
-];
-
 export function createPlayerHitAudio(context, fetchAudio = fetch) {
+  const recordings = [
+    new URL("../../assets/audio/player-hit-1.wav", import.meta.url).href,
+    new URL("../../assets/audio/player-hit-2.wav", import.meta.url).href,
+    new URL("../../assets/audio/player-hit-3.wav", import.meta.url).href,
+  ];
   let buffers = null;
   let pendingVolume = 0;
   let lastPlayedAt = -Infinity;

@@ -1,6 +1,6 @@
 const recordings = [
-  "./assets/audio/guard-alert-1.wav",
-  "./assets/audio/guard-alert-2.wav",
+  new URL("../../assets/audio/guard-alert-1.wav", import.meta.url).href,
+  new URL("../../assets/audio/guard-alert-2.wav", import.meta.url).href,
 ];
 
 export function createGuardAlertAudio(context, fetchAudio = fetch) {
