@@ -1,5 +1,23 @@
 import * as THREE from "three";
 
+export function isRainOccludedByVolume(volume, x, z, y) {
+  const deltaX = x - volume.centerX;
+  const deltaZ = z - volume.centerZ;
+  if (
+    Math.abs(deltaX) > volume.boundsHalfWidthX ||
+    Math.abs(deltaZ) > volume.boundsHalfWidthZ
+  ) return false;
+  const localX =
+    volume.rotationCosine * deltaX - volume.rotationSine * deltaZ;
+  const localZ =
+    volume.rotationSine * deltaX + volume.rotationCosine * deltaZ;
+  return (
+    Math.abs(localX) <= volume.halfWidth &&
+    Math.abs(localZ) <= volume.halfDepth &&
+    y <= volume.height + 0.06
+  );
+}
+
 export function createRainOccluderIndex(objects, cellSize = 16) {
   const cells = new Map();
   const alwaysCheck = [];

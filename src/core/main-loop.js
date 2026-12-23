@@ -3201,6 +3201,15 @@ for (const side of [-1, 1]) {
 }
 
 const gateOpeningHalfWidth = (13 - 1.5) * gateUnit;
+rainWeather?.registerRainOccluderVolume({
+  centerX: 0,
+  centerZ: gateZ,
+  halfWidth: gateOpeningHalfWidth,
+  halfDepth: (wallThickness + gateUnit) / 2,
+  rotationCosine: 1,
+  rotationSine: 0,
+  height: gateDoorTopY,
+});
 const gateLeafWidth = getCentralGateLeafWidth(gateUnit);
 const gateDoorDepth = 1.05 * gateUnit;
 const gateDoorInset = 0.55 * gateUnit;
@@ -4814,6 +4823,9 @@ const outlyingCastles = createOutlyingCastleSystem({
   bannerPatterns: castleBannerPatterns,
   maxAnisotropy: renderer.capabilities.getMaxAnisotropy(),
 });
+for (const castle of outlyingCastles) {
+  rainWeather?.registerRainOccluderVolume(castle.gateRainShelter);
+}
 await window.yieldForLoadingWork();
 const outlyingCastlesById = new Map(
   outlyingCastles.map((castle) => [castle.id, castle]),
@@ -11224,10 +11236,10 @@ function setSoldierPart(
 }
 
 let elapsed = 0;
-let rainActive = false;
+let rainActive = defaultWeatherType === "rain";
 let rainNextStateElapsed = THREE.MathUtils.randFloat(
-  weather.rainIntervalMinSeconds,
-  weather.rainIntervalMaxSeconds,
+  rainActive ? weather.rainDurationMinSeconds : weather.rainIntervalMinSeconds,
+  rainActive ? weather.rainDurationMaxSeconds : weather.rainIntervalMaxSeconds,
 );
 
 function getRandomRainSeconds(minimum, maximum) {
@@ -11626,7 +11638,7 @@ let thirdPersonView = false;
 let playerEnemyMode = false;
 let playerTestVulnerable = false;
 let thirdPersonTestMode =
-  new URLSearchParams(window.location.search).get("testmode") === "1";
+  new URLSearchParams(window.location.search).get("testmode") !== "0";
 document.body.classList.toggle("test-mode", thirdPersonTestMode);
 function advancePlayerEnemyTestMode() {
   if (!playerEnemyMode) {
@@ -28071,7 +28083,6 @@ function update(delta, failsafeDelta = delta) {
       ? swordTransitionProgress >= 0.4
       : swordTransitionProgress < 0.6
     : playerSwordEquipped;
-  playerSword.visible = swordInHand;
   playerSwordSheath.visible = playerEquipment.weaponsAcquired;
   playerSheathedSwordGuard.visible = !swordInHand;
   playerSheathedSwordGrip.visible = !swordInHand;
@@ -28129,6 +28140,7 @@ function update(delta, failsafeDelta = delta) {
   }
   const crossbowInHand = playerEquipment.crossbow && playerSwordTransitionTimer <= 0;
   const firstPersonEquipment = !thirdPersonView && !godMapViewActive;
+  playerSword.visible = swordInHand && !(firstPersonEquipment && playerGuarding);
   setPlayerArmPartsVisible(playerArmParts, thirdPersonView);
   playerEquipmentVisuals.viewGuardSword.visible = firstPersonEquipment && playerGuarding;
   playerEquipmentVisuals.crossbow.visible = crossbowInHand && !firstPersonEquipment;

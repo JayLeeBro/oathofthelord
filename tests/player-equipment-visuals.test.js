@@ -216,6 +216,39 @@ test("third-person sword guard points forward and keeps the grip in the hand", (
 
 test("sword guard pose is third-person only and its scale resets on release", () => {
   const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
+  const visibilityStart = source.indexOf("  const crossbowInHand =");
+  const visibilityEnd = source.indexOf("  if (crossbowInHand) {", visibilityStart);
+  assert.ok(visibilityStart >= 0 && visibilityEnd > visibilityStart);
+  const worldSword = new Group();
+  const equipmentVisuals = {
+    viewGuardSword: {},
+    crossbow: {},
+    viewCrossbow: {},
+    torch: {},
+    viewTorch: {},
+  };
+  const visibilityContext = {
+    playerEquipment: { crossbow: false, torch: false },
+    playerSwordTransitionTimer: 0,
+    playerSword: worldSword,
+    swordInHand: true,
+    playerGuarding: true,
+    thirdPersonView: false,
+    godMapViewActive: false,
+    playerArmParts: [],
+    setPlayerArmPartsVisible() {},
+    playerEquipmentVisuals: equipmentVisuals,
+  };
+  const updateVisibility = () =>
+    runInNewContext(source.slice(visibilityStart, visibilityEnd), visibilityContext);
+  updateVisibility();
+  assert.equal(worldSword.visible, false);
+  assert.equal(equipmentVisuals.viewGuardSword.visible, true);
+  visibilityContext.thirdPersonView = true;
+  updateVisibility();
+  assert.equal(worldSword.visible, true);
+  assert.equal(equipmentVisuals.viewGuardSword.visible, false);
+
   const start = source.indexOf("  playerSword.scale.x = 1;");
   const end = source.indexOf("  player.rotation.y = playerFacingAngle;", start);
   assert.ok(start >= 0 && end > start);

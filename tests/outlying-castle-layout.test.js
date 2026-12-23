@@ -1,7 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { OUTLYING_CASTLE_LAYOUTS } from "../src/data/outlying-castles.js";
-import { getOutlyingCastleGateWalkwayHeight } from "../src/world/outlying-castles.js";
+import {
+  createOutlyingCastleGateRainShelter,
+  getOutlyingCastleGateWalkwayHeight,
+} from "../src/world/outlying-castles.js";
 import { createOutlyingCastleThrone } from "../src/world/outlying-castle-throne.js";
 import {
   createOutlyingCastleCampfireArea,
@@ -253,6 +256,21 @@ test("outlying castle gates block movement only while closed", () => {
     1.15,
   );
   assert.ok(Math.hypot(hallSlot.x - 100, hallSlot.z - 200) < 15);
+});
+
+test("outlying gate rain shelter follows the raised gate lintel", () => {
+  const layout = {
+    x: 120,
+    z: -80,
+    rotationY: Math.PI / 2,
+  };
+  const shelter = createOutlyingCastleGateRainShelter(layout, -9, 2.5);
+
+  assert.ok(Math.abs(shelter.height - (-0.1)) < 1e-10);
+  assert.ok(Math.abs(shelter.centerX - 90) < 1e-10);
+  assert.ok(Math.abs(shelter.centerZ + 80) < 1e-10);
+  assert.equal(shelter.halfWidth, 4);
+  assert.equal(shelter.halfDepth, 2);
 });
 
 test("hostile player can select only a closed different-faction outlying gate", () => {

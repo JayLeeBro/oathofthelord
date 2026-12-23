@@ -1,5 +1,8 @@
 import * as THREE from "three";
-import { createRainOccluderIndex } from "./rain-occluder-index.js";
+import {
+  createRainOccluderIndex,
+  isRainOccludedByVolume,
+} from "./rain-occluder-index.js";
 
 export function createRainWeather(scene, options = {}) {
   const dropCount = options.dropCount ?? 1100;
@@ -8,6 +11,7 @@ export function createRainWeather(scene, options = {}) {
   const positions = new Float32Array(dropCount * 6);
   const drops = [];
   const rainOccluders = [];
+  const rainOccluderVolumes = [];
   const rainRaycaster = new THREE.Raycaster();
   const rainRayOrigin = new THREE.Vector3();
   const rainRayDirection = new THREE.Vector3(0, -1, 0);
@@ -77,6 +81,34 @@ export function createRainWeather(scene, options = {}) {
     rainOccluders.length = 0;
     rainOccluderIndex = null;
     occludersCollected = false;
+  }
+
+  function registerRainOccluderVolume(volume) {
+    if (
+      !volume ||
+      !Number.isFinite(volume.centerX) ||
+      !Number.isFinite(volume.centerZ) ||
+      !Number.isFinite(volume.halfWidth) ||
+      !Number.isFinite(volume.halfDepth) ||
+      !Number.isFinite(volume.rotationCosine) ||
+      !Number.isFinite(volume.rotationSine) ||
+      !Number.isFinite(volume.height) ||
+      volume.halfWidth <= 0 ||
+      volume.halfDepth <= 0
+    ) {
+      throw new TypeError("Rain occluder volumes require finite centers, positive dimensions, rotation, and height.");
+    }
+    const boundsHalfWidthX =
+      Math.abs(volume.rotationCosine) * volume.halfWidth +
+      Math.abs(volume.rotationSine) * volume.halfDepth;
+    const boundsHalfWidthZ =
+      Math.abs(volume.rotationSine) * volume.halfWidth +
+      Math.abs(volume.rotationCosine) * volume.halfDepth;
+    rainOccluderVolumes.push({
+      ...volume,
+      boundsHalfWidthX,
+      boundsHalfWidthZ,
+    });
   }
 
   function respawnDrop(drop) {
@@ -269,8 +301,19 @@ export function createRainWeather(scene, options = {}) {
       const worldZ = anchor.z + drop.z;
       const worldBottomY = anchor.y + drop.y;
       let hitRoof = false;
-      const nearbyOccluders = rainOccluderIndex.getCell(worldX, worldZ);
-      if (nearbyOccluders || rainOccluderIndex.alwaysCheck.length > 0) {
+      for (let volumeIndex = 0; volumeIndex < rainOccluderVolumes.length; volumeIndex += 1) {
+        if (isRainOccludedByVolume(
+          rainOccluderVolumes[volumeIndex],
+          worldX,
+          worldZ,
+          worldBottomY,
+        )) {
+          hitRoof = true;
+          break;
+        }
+      }
+      const nearbyOccluders = hitRoof ? null : rainOccluderIndex.getCell(worldX, worldZ);
+      if (!hitRoof && (nearbyOccluders || rainOccluderIndex.alwaysCheck.length > 0)) {
         rainRayOrigin.set(worldX, anchor.y + ceiling + 4, worldZ);
         rainRaycaster.set(rainRayOrigin, rainRayDirection);
         rainIntersections.length = 0;
@@ -323,6 +366,7 @@ export function createRainWeather(scene, options = {}) {
     }
     rainAudioNodes = [];
     if (rainOutput) rainOutput.disconnect();
+    rainOccluderVolumes.length = 0;
     scene.remove(rain);
     geometry.dispose();
     material.dispose();
@@ -335,6 +379,7 @@ export function createRainWeather(scene, options = {}) {
     setVolume,
     setAudioEnabled,
     invalidateRainOccluders,
+    registerRainOccluderVolume,
     dispose,
     enabled: true,
     rain,

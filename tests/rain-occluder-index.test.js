@@ -41,9 +41,11 @@ class Box3 {
 const source = readFileSync(
   new URL("../src/render/rain-occluder-index.js", import.meta.url), "utf8",
 ).replace(/^import .*;\r?\n/m, "").replace("export function ", "function ");
-const createRainOccluderIndex = runInNewContext(
-  `${source}\ncreateRainOccluderIndex`, { THREE: { Matrix4, Box3 } },
+const rainOccluderHelpers = runInNewContext(
+  `${source}\n({ createRainOccluderIndex, isRainOccludedByVolume })`,
+  { THREE: { Matrix4, Box3 } },
 );
+const { createRainOccluderIndex, isRainOccludedByVolume } = rainOccluderHelpers;
 
 function mesh(x, z, box = new Box3(-2, 2, -2, 2)) {
   return {
@@ -55,6 +57,30 @@ function mesh(x, z, box = new Box3(-2, 2, -2, 2)) {
     },
   };
 }
+
+test("rain shelter volumes block drops only within their footprint and below the roof", () => {
+  const shelter = {
+    centerX: 0, centerZ: 13, halfWidth: 2, halfDepth: 3,
+    rotationCosine: 1, rotationSine: 0,
+    boundsHalfWidthX: 2, boundsHalfWidthZ: 3, height: 8,
+  };
+  assert.equal(isRainOccludedByVolume(shelter, 0, 13, 8), true);
+  assert.equal(isRainOccludedByVolume(shelter, -2, 16, 8.06), true);
+  assert.equal(isRainOccludedByVolume(shelter, 0, 13, 8.07), false);
+  assert.equal(isRainOccludedByVolume(shelter, 2.01, 13, 7), false);
+  assert.equal(isRainOccludedByVolume(shelter, 0, 16.01, 7), false);
+});
+
+test("rotated castle gate shelter bounds do not mask rain outside the doorway", () => {
+  const shelter = {
+    centerX: 20, centerZ: 30, halfWidth: 4, halfDepth: 2,
+    rotationCosine: 0, rotationSine: 1,
+    boundsHalfWidthX: 2, boundsHalfWidthZ: 4, height: 6.4,
+  };
+  assert.equal(isRainOccludedByVolume(shelter, 21.9, 33.9, 6), true);
+  assert.equal(isRainOccludedByVolume(shelter, 22.1, 30, 6), false);
+  assert.equal(isRainOccludedByVolume(shelter, 20, 34.1, 6), false);
+});
 
 test("roof index narrows candidates while keeping boundaries and negative cells", () => {
   const left = mesh(-16, 0);

@@ -139,7 +139,7 @@ export const dayNight = Object.freeze({
 });
 
 export const weather = Object.freeze({
-  defaultType: "clear",
+  defaultType: "rain",
   rainDropCount: 1100,
   rainIntensity: 0.9,
   rainIntervalMinSeconds: 180,

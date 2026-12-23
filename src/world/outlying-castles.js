@@ -39,6 +39,24 @@ export function getOutlyingCastleGateWalkwayHeight(
   return castle.wallWalkHeight;
 }
 
+export function createOutlyingCastleGateRainShelter(
+  layout,
+  groundY,
+  foundationHeight,
+) {
+  const cosine = Math.cos(layout.rotationY);
+  const sine = Math.sin(layout.rotationY);
+  return Object.freeze({
+    centerX: layout.x + sine * -HALF_FOOTPRINT,
+    centerZ: layout.z + cosine * -HALF_FOOTPRINT,
+    halfWidth: GATE_WIDTH / 2,
+    halfDepth: WALL_THICKNESS / 2,
+    rotationCosine: cosine,
+    rotationSine: sine,
+    height: groundY + foundationHeight + WALL_HEIGHT,
+  });
+}
+
 function addBox(root, geometry, material, x, y, z, blocksNavigation = true) {
   const mesh = new THREE.Mesh(geometry, material);
   mesh.position.set(x, y, z);
@@ -1324,6 +1342,11 @@ export function createOutlyingCastleSystem({
       gateTargetOpenAmount: 1,
       gateDestroyed: false,
       gateCollapseProgress: 0,
+      gateRainShelter: createOutlyingCastleGateRainShelter(
+        layout,
+        groundY,
+        foundationHeight,
+      ),
       gateHitAnimationTimer: 0,
       gateHitAnimationDuration: 0.22,
       gateHitSide: 1,
