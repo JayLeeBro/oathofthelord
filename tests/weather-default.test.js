@@ -38,13 +38,13 @@ function createScheduleContext() {
   return context;
 }
 
-test("the default weather starts raining for its configured duration", () => {
+test("the default weather starts clear until the configured rain interval", () => {
   const context = createScheduleContext();
-  assert.equal(context.initialRainActive, true);
-  assert.equal(context.initialRainSeconds, weather.rainDurationMinSeconds);
+  assert.equal(context.initialRainActive, false);
+  assert.equal(context.initialRainSeconds, weather.rainIntervalMinSeconds);
 
   context.gameStarted = true;
-  context.advanceRainSchedule(weather.rainDurationMinSeconds);
-  assert.equal(context.isRainActive(), false);
-  assert.equal(context.getRainSeconds(), weather.rainIntervalMinSeconds);
+  context.advanceRainSchedule(weather.rainIntervalMinSeconds);
+  assert.equal(context.isRainActive(), true);
+  assert.equal(context.getRainSeconds(), weather.rainDurationMinSeconds);
 });

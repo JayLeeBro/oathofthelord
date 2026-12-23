@@ -11638,7 +11638,7 @@ let thirdPersonView = false;
 let playerEnemyMode = false;
 let playerTestVulnerable = false;
 let thirdPersonTestMode =
-  new URLSearchParams(window.location.search).get("testmode") !== "0";
+  new URLSearchParams(window.location.search).get("testmode") === "1";
 document.body.classList.toggle("test-mode", thirdPersonTestMode);
 function advancePlayerEnemyTestMode() {
   if (!playerEnemyMode) {

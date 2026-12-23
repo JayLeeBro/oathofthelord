@@ -24,8 +24,8 @@ function getTestMode(search) {
   return context.enabled;
 }
 
-test("the game defaults to test mode unless normal mode is explicitly enabled", () => {
-  assert.equal(getTestMode("?vscode-livepreview=true"), true);
+test("the game defaults to normal mode unless test mode is explicitly enabled", () => {
+  assert.equal(getTestMode("?vscode-livepreview=true"), false);
   assert.equal(getTestMode("?testmode=0"), false);
   assert.equal(getTestMode("?testmode=1"), true);
 });
