@@ -384,6 +384,7 @@ test("normal map hides NPC meshes and skips animation without changing simulatio
     document: { body: { classList: { toggle() {}, remove() {} } } },
     keys: { clear() {} }, npcPathLines: new Map(),
     syncRecruitMapPathSubscription() {}, updateNPCVisibility() {},
+    cancelPlayerBowDraw() {},
     mapReturnButton: {}, mapDragHint: {}, scene: {}, worldFog: {},
     player: { position: { x: 0, z: 0 } }, camera: { up: { set() {} } },
     renderer: { domElement: {} }, gameStarted: false,

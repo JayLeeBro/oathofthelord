@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { createVillageRoadSurface } from "./village-road.js";
 import { addCottageExteriorDetails, createCottageDetailMaterials } from "./village-cottage-details.js";
+import { createBurlapSackAssets } from "../render/burlap-sack.js";
 
 const HOUSE_LAYOUT = Object.freeze([
   { id: "west-cottage-1", x: -12, z: -162, rotationY: Math.PI / 2, scale: 0.95, roof: 0 },
@@ -15,6 +16,9 @@ const HOUSE_LAYOUT = Object.freeze([
   { id: "east-cottage-5", x: 11, z: -193, rotationY: -Math.PI / 2, scale: 0.98, roof: 2 },
 ]);
 
+const HOUSE_WIDTH = 7.4;
+const HOUSE_DEPTH = 6.3;
+
 export const villageWorkPoints = Object.freeze(
   HOUSE_LAYOUT.map(({ id, x, z, rotationY, scale }) =>
     Object.freeze({
@@ -23,7 +27,8 @@ export const villageWorkPoints = Object.freeze(
       z,
       rotationY,
       scale,
-      depth: 6.3,
+      width: HOUSE_WIDTH,
+      depth: HOUSE_DEPTH,
     }),
   ),
 );
@@ -75,8 +80,8 @@ function createMaterials() {
 
 function createCottage(layout, materials, cottageMaterials) {
   const house = new THREE.Group();
-  const width = 7.4;
-  const depth = 6.3;
+  const width = HOUSE_WIDTH;
+  const depth = HOUSE_DEPTH;
   const wallHeight = 3.5;
   const foundationHeight = 0.18;
   const roofRise = 2.15;
@@ -356,6 +361,38 @@ function createBarrel(materials) {
   return barrel;
 }
 
+function createSackStack(sackAssets) {
+  const stack = new THREE.Group();
+  const sacks = [
+    { x: -0.04, y: 0, z: -0.3, scale: [1, 1, 1], rotationY: -0.08 },
+    { x: 0.04, y: 0, z: 0.3, scale: [1, 0.96, 1], rotationY: 0.08 },
+    { x: 0, y: 0.55, z: 0, scale: [0.96, 0.98, 0.96], rotationY: 0.03 },
+  ];
+  const sackBodies = new THREE.InstancedMesh(
+    sackAssets.geometry,
+    sackAssets.material,
+    sacks.length,
+  );
+  const transform = new THREE.Object3D();
+  for (const [index, sack] of sacks.entries()) {
+    transform.position.set(sack.x, sack.y, sack.z);
+    transform.rotation.set(0, sack.rotationY, Math.PI / 2);
+    transform.scale.set(...sack.scale);
+    transform.updateMatrix();
+    sackBodies.setMatrixAt(index, transform.matrix);
+  }
+  sackBodies.instanceMatrix.needsUpdate = true;
+  sackBodies.castShadow = true;
+  sackBodies.receiveShadow = true;
+  stack.add(sackBodies);
+  stack.updateWorldMatrix(true, true);
+  const localBottom = new THREE.Box3().setFromObject(stack).min.y;
+  for (const sack of stack.children) {
+    sack.position.y -= localBottom;
+  }
+  return stack;
+}
+
 function createCrateStack(materials) {
   const stack = new THREE.Group();
   const cratePositions = [
@@ -424,37 +461,136 @@ function createHayStack(materials) {
 
 function createHandCart(materials) {
   const cart = new THREE.Group();
-  addMesh(
-    cart,
+  cart.name = "village-hand-cart";
+  const wheelRadius = 0.65;
+  const wheelCenterZ = 0.32;
+  const wheelAssembly = new THREE.Group();
+  wheelAssembly.name = "handcart-wheel-assembly";
+  cart.add(wheelAssembly);
+  const tiltPivot = new THREE.Group();
+  tiltPivot.name = "handcart-tilt-pivot";
+  tiltPivot.position.set(0, wheelRadius, wheelCenterZ);
+  const frame = new THREE.Group();
+  frame.name = "handcart-frame";
+  frame.position.set(0, -wheelRadius, -wheelCenterZ);
+  tiltPivot.add(frame);
+  cart.add(tiltPivot);
+
+  const bed = addMesh(
+    frame,
     new THREE.BoxGeometry(1.55, 0.12, 2.25),
     materials.timber,
-    [0, 0.75, 0],
+    [0, 0.85, 0],
+    true,
+    true,
   );
+  bed.name = "handcart-bed";
   for (const side of [-1, 1]) {
-    addMesh(
-      cart,
+    const sideBoard = addMesh(
+      frame,
       new THREE.BoxGeometry(0.12, 0.7, 2.25),
       materials.darkWood,
-      [side * 0.78, 1.02, 0],
+      [side * 0.78, 1.12, 0],
+      true,
+      true,
     );
+    sideBoard.name = "handcart-side-board";
     const wheel = addMesh(
-      cart,
+      wheelAssembly,
       new THREE.TorusGeometry(0.55, 0.1, 8, 16),
       materials.darkWood,
-      [side * 0.95, 0.55, 0.32],
+      [side * 0.95, wheelRadius, wheelCenterZ],
+      true,
+      true,
     );
+    wheel.name = "handcart-wheel";
     wheel.rotation.y = Math.PI / 2;
     const handle = addMesh(
-      cart,
+      frame,
       new THREE.BoxGeometry(0.12, 0.12, 2.2),
       materials.timber,
-      [side * 0.55, 0.82, 2.05],
+      [side * 0.55, 0.92, 2.05],
+      true,
+      true,
     );
-    handle.rotation.x = -0.12;
+    handle.name = "handcart-handle";
   }
+
+  const axle = addMesh(
+    wheelAssembly,
+    new THREE.CylinderGeometry(0.09, 0.09, 2.05, 8),
+    materials.darkWood,
+    [0, wheelRadius, wheelCenterZ],
+    true,
+    true,
+  );
+  axle.name = "handcart-axle";
+  axle.rotation.z = Math.PI / 2;
+
+  const hubs = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.13, 0.13, 0.22, 8),
+    materials.timber,
+    2,
+  );
+  hubs.name = "handcart-wheel-hubs";
+  hubs.userData.sceneCollision = true;
+  hubs.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+  const hubTransform = new THREE.Object3D();
+  hubTransform.rotation.z = Math.PI / 2;
+  for (let index = 0; index < 2; index += 1) {
+    hubTransform.position.set(
+      (index === 0 ? -1 : 1) * 0.95,
+      wheelRadius,
+      wheelCenterZ,
+    );
+    hubTransform.updateMatrix();
+    hubs.setMatrixAt(index, hubTransform.matrix);
+  }
+  wheelAssembly.add(hubs);
+
+  const spokeCount = 8;
+  const spokeLength = 0.36;
+  const spokeRadius = 0.29;
+  const spokes = new THREE.InstancedMesh(
+    new THREE.CylinderGeometry(0.035, 0.035, spokeLength, 6),
+    materials.timber,
+    spokeCount * 2,
+  );
+  spokes.name = "handcart-wheel-spokes";
+  spokes.userData.sceneCollision = true;
+  spokes.instanceMatrix.setUsage(THREE.StaticDrawUsage);
+  const spokeAxis = new THREE.Vector3(0, 1, 0);
+  const spokeDirection = new THREE.Vector3();
+  const spokeTransform = new THREE.Object3D();
+  let spokeIndex = 0;
+  for (const side of [-1, 1]) {
+    for (let index = 0; index < spokeCount; index += 1) {
+      const angle = (index / spokeCount) * Math.PI * 2;
+      const directionY = Math.cos(angle);
+      const directionZ = Math.sin(angle);
+      spokeTransform.position.set(
+        side * 0.95,
+        wheelRadius + directionY * spokeRadius,
+        wheelCenterZ + directionZ * spokeRadius,
+      );
+      spokeDirection.set(0, directionY, directionZ);
+      spokeTransform.quaternion.setFromUnitVectors(spokeAxis, spokeDirection);
+      spokeTransform.updateMatrix();
+      spokes.setMatrixAt(spokeIndex, spokeTransform.matrix);
+      spokeIndex += 1;
+    }
+  }
+  wheelAssembly.add(spokes);
+
+  const handleEndY = 0.92 - wheelRadius - 0.06;
+  const handleEndZ = 2.05 + 2.2 / 2 - wheelCenterZ;
+  const tiltAngle =
+    Math.atan2(handleEndY, handleEndZ) +
+    Math.asin(wheelRadius / Math.hypot(handleEndY, handleEndZ));
+  tiltPivot.rotation.x = tiltAngle;
   cart.updateMatrixWorld(true);
   const bottomOffset = new THREE.Box3().setFromObject(cart).min.y;
-  for (const part of cart.children) part.position.y -= bottomOffset;
+  frame.position.y -= bottomOffset / Math.cos(tiltAngle);
   return cart;
 }
 
@@ -608,6 +744,14 @@ export function createVillage({
     { id: "east-rear-logs", factory: createWoodPile, x: 40, z: -178, rotationY: 0.2 },
     { id: "west-cart", factory: createHandCart, x: -40, z: -150, rotationY: 0.4 },
   ];
+  const sackAssets = createBurlapSackAssets();
+  propPlacements.push({
+    id: "grain-sacks",
+    factory: () => createSackStack(sackAssets),
+    x: 31,
+    z: -167,
+    rotationY: -0.12,
+  });
   for (const placement of propPlacements) {
     registrations.push(registerSceneObject(
       settle(
@@ -648,6 +792,28 @@ export function createVillage({
     ));
   }
 
+  const toWorldSite = (x, z) => placement.toWorld({ x, z });
+  const makeWorkSite = (x, z, faceX, faceZ) => {
+    const target = toWorldSite(x, z);
+    const facing = toWorldSite(faceX, faceZ);
+    return {
+      ...target,
+      faceX: facing.x,
+      faceZ: facing.z,
+    };
+  };
+  const workSites = {
+    farm: cropPlots.map((plot) => makeWorkSite(
+      plot.x + Math.cos(plot.rotationY) * 3.35,
+      plot.z - Math.sin(plot.rotationY) * 3.35,
+      plot.x,
+      plot.z,
+    )),
+    well: makeWorkSite(9.7, -166, 7.5, -166),
+    sackPickup: makeWorkSite(29.45, -167, 31, -167),
+    sackDelivery: makeWorkSite(27.5, -137, 31, -137),
+  };
+
   const road = createVillageRoadSurface(getTerrainHeight, placement);
   const roadGeometry = new THREE.BufferGeometry();
   roadGeometry.setAttribute("position", new THREE.BufferAttribute(road.positions, 3));
@@ -666,5 +832,7 @@ export function createVillage({
   return {
     registrations,
     workPoints: villageWorkPoints.map((point) => ({ ...point })),
+    workSites,
+    dispose: sackAssets.dispose,
   };
 }

@@ -4,7 +4,7 @@ export function setPlayerArmPartsVisible(playerArmParts, visible) {
   for (const part of playerArmParts) part.visible = visible;
 }
 
-export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, soldierCrossbow, playerSword = null) {
+export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, soldierCrossbow, playerSword = null, soldierBow = null) {
   const wood = new THREE.MeshStandardMaterial({ color: "#59402b", roughness: 0.92 });
   const iron = new THREE.MeshStandardMaterial({
     color: "#343433",
@@ -35,6 +35,33 @@ export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, 
   addCrossbowPart("boltTip", 0, 0.09, -0.34, -Math.PI / 2);
   crossbow.position.set(-0.05, 1.44, -0.5);
   player.add(crossbow);
+
+  let bow = null;
+  let viewBow = null;
+  if (soldierBow) {
+    bow = new THREE.Group();
+    for (const [name, y, z, rotationX, scaleY] of [
+      ["bow", 0, 0, 0, 1],
+      ["stringUpper", 0.24, 0, 0, 0.48],
+      ["stringLower", -0.24, 0, 0, 0.48],
+      ["arrow", 0, -0.27, 0, 1],
+      ["arrowTip", 0, -0.57, -Math.PI / 2, 1],
+    ]) {
+      const source = soldierBow[name];
+      const part = new THREE.Mesh(source.geometry, source.material);
+      part.position.set(0, y, z);
+      part.rotation.x = rotationX;
+      part.scale.y = scaleY;
+      bow.add(part);
+    }
+    bow.position.set(-0.05, 1.3, -0.56);
+    bow.visible = false;
+    player.add(bow);
+    viewBow = bow.clone(true);
+    viewBow.position.set(0.25, -0.25, -0.9);
+    viewBow.visible = false;
+    camera.add(viewBow);
+  }
 
   const torch = new THREE.Group();
   const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.055, 0.72, 6), wood);
@@ -97,6 +124,8 @@ export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, 
     viewCrossbow.removeFromParent();
     viewTorch.removeFromParent();
     viewGuardSword?.removeFromParent();
+    bow?.removeFromParent();
+    viewBow?.removeFromParent();
     torch.traverse((child) => child.geometry?.dispose());
     wood.dispose();
     iron.dispose();
@@ -114,11 +143,25 @@ export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, 
     arm.scale.y = length / 0.59;
   }
 
+  function updateBowParts(group, pull, segmentLength, angle, arrowVisible) {
+    const upper = group.children[1];
+    const lower = group.children[2];
+    upper.position.z = lower.position.z = pull * 0.5;
+    upper.rotation.x = -angle;
+    lower.rotation.x = angle;
+    upper.scale.y = lower.scale.y = segmentLength;
+    group.children[3].position.z = -0.27 + pull;
+    group.children[4].position.z = -0.57 + pull;
+    group.children[3].visible = group.children[4].visible = arrowVisible;
+  }
+
   return {
     crossbow,
+    bow,
     torch,
     flame,
     viewCrossbow,
+    viewBow,
     viewTorch,
     viewGuardSword,
     updateFlame(time) {
@@ -129,6 +172,26 @@ export function createPlayerEquipmentVisuals(player, playerArms, camera, scene, 
     poseCrossbowArms() {
       poseArm(playerArms[0], -0.06, 1.3, -0.56);
       poseArm(playerArms[1], 0.03, 1.3, -0.39);
+    },
+    updateBowDraw(attackMotion, arrowVisible) {
+      const pull = attackMotion * 0.46;
+      const segmentLength = Math.hypot(0.48, pull);
+      const angle = Math.atan2(pull, 0.48);
+      updateBowParts(bow, pull, segmentLength, angle, arrowVisible);
+      updateBowParts(viewBow, pull, segmentLength, angle, arrowVisible);
+    },
+    poseBowArms(attackMotion = 0) {
+      const pull = attackMotion * 0.46;
+      poseArm(playerArms[0], -0.05, 1.3, -0.56);
+      poseArm(playerArms[1], 0.18, 1.3, -0.56 + pull);
+    },
+    poseHorseReinArm(index, heightScale, handBob) {
+      poseArm(
+        playerArms[index],
+        index === 0 ? -0.23 : 0.23,
+        (0.95 + handBob) / heightScale,
+        -0.43,
+      );
     },
     poseSwordGuard(hand, grip, limbLengthScale) {
       playerArms[1].rotation.set(Math.PI / 2, 0, 0);

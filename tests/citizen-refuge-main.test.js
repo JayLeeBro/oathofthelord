@@ -3,7 +3,9 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { isBanditCitizenTarget } from "../src/entities/bandit-citizen-target.js";
+import { isWithinVillageRaidArea } from "../src/entities/bandit-village-raid.js";
 import { chooseCivilianFleeMultiplier, getNPCSpeedMultiplier } from "../src/core/npc-movement-speed.js";
+import { chooseCitizenEscapePoint, hasCentralRefugeDanger, isCitizenBanditThreat, isCentralRefugeEnemy } from "../src/entities/citizen-refuge.js";
 
 const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8")
   .replace(/\r\n/g, "\n");
@@ -43,6 +45,16 @@ function createRefugeContext(overrides = {}) {
     calls,
     npcMovementSpeedMultiplier: 1.3,
     chooseCivilianFleeMultiplier,
+    chooseCitizenEscapePoint,
+    hasCentralRefugeDanger,
+    isCitizenBanditThreat,
+    isCentralRefugeEnemy,
+    isWithinVillageRaidArea,
+    getNPCFaction: (candidate) => candidate.faction ?? "bandit",
+    centralRefugeAreaUnsafe: false,
+    citizenEscapePoint: { x: 0, z: 0 },
+    worldHalfExtent: 1000,
+    isNPCNavigationPositionWalkable: () => true,
     random: () => 0.5,
     villageRaidActive: false,
     centralGateBanditAttacking: false,
@@ -101,6 +113,7 @@ function createRefugeContext(overrides = {}) {
     "getNPCVillageReturn",
     "npcCommutesOutsideCity",
     "findVisibleBanditForCitizen",
+    "findVisibleCentralRefugeEnemy",
   ].map(gameFunction).join("\n");
   runInNewContext(`${functions}
     this.game = {
@@ -109,6 +122,7 @@ function createRefugeContext(overrides = {}) {
       getNPCVillageReturn,
       npcCommutesOutsideCity,
       findVisibleBanditForCitizen,
+      findVisibleCentralRefugeEnemy,
     };
   `, context);
   return context;
@@ -150,6 +164,51 @@ test("citizen threat detection accepts real bandit faction without central siege
 
   context.banditNPCs = [fakeBandit];
   assert.equal(context.game.findVisibleBanditForCitizen(context.npc, 10), null);
+});
+
+test("central citizens see nomads and seek refuge without ignoring sight or occupation", () => {
+  const nomad = {
+    index: 9, alive: true, role: "bandit", faction: "nomad-bandit",
+    x: 4, z: -140, groundY: 0,
+  };
+  const context = createRefugeContext({
+    banditNPCs: [nomad],
+    villageWorkPoints: [{ x: 0, z: -150, rotationY: 0 }],
+    getNPCTargetVisionRange: (_citizen, _bandit, range) => range,
+    hasRangedLineOfSight: () => true,
+  });
+  const { npc, game } = context;
+  Object.assign(npc, { x: 0, z: -140, groundY: 0, refugeCastleId: null });
+  const threat = game.findVisibleBanditForCitizen(npc, 28);
+  assert.equal(threat, nomad);
+  assert.equal(game.updateCitizenRefuge(npc, threat, true, 0.1), true);
+  assert.equal(npc.refugeCastleId, "central");
+  assert.equal(npc.refugeState, "flee");
+  assert.equal(npc.fleeTargetIndex, nomad.index);
+  assert.equal(context.calls.at(-1)[0], "move");
+
+  context.hasRangedLineOfSight = () => false;
+  assert.equal(game.findVisibleBanditForCitizen(npc, 28), null);
+  context.hasRangedLineOfSight = () => true;
+  nomad.occupationGarrison = true;
+  assert.equal(game.findVisibleBanditForCitizen(npc, 28), null);
+  nomad.occupationGarrison = false;
+  npc.homeCastleId = "outlying";
+  assert.equal(game.findVisibleBanditForCitizen(npc, 28), null);
+});
+
+test("a central citizen who sees a nomad inside leaves shelter to flee locally", () => {
+  const context = createRefugeContext({
+    villageWorkPoints: [{ x: 0, z: -150, rotationY: 0 }],
+  });
+  const nomad = { index: 9, faction: "nomad-bandit" };
+  Object.assign(context.npc, {
+    x: 0, z: -10, groundY: 0, refugeCastleId: null, refugeState: null,
+  });
+  assert.equal(context.game.updateCitizenRefuge(context.npc, nomad, true, 0.1, nomad), false);
+  assert.equal(context.npc.refugeState, "shelter");
+  assert.equal(context.npc.refugeSafeTimer, 0);
+  assert.equal(context.calls.some(([type]) => type === "wander"), false);
 });
 
 test("refugee waits for bandits to leave the central castle vicinity", () => {
@@ -196,6 +255,69 @@ test("refugee waits for bandits to leave the central castle vicinity", () => {
   assert.equal(npc.refugeState, null);
   assert.equal(npc.aiState, "travel-village");
   assert.equal(context.calls.some(([type]) => type === "commute"), true);
+});
+
+test("a fleeing villager who sees a castle intruder escapes outside until the area clears", () => {
+  const enemy = {
+    index: 9, alive: true, role: "soldier", faction: "other",
+    x: 0, z: -25, groundY: 0,
+  };
+  const lord = { ...enemy, index: 10, faction: "lord" };
+  const context = createRefugeContext({
+    npcCrowd: [lord, enemy],
+    villageWorkPoints: [{ x: 0, z: -150, rotationY: 0 }],
+    getNPCFaction: (candidate) => candidate.faction,
+    getNPCTargetVisionRange: (_npc, _enemy, range) => range,
+    hasRangedLineOfSight: () => true,
+  });
+  const { npc, game } = context;
+  Object.assign(npc, { x: 0, z: -35, groundY: 0, refugeState: "flee", aiState: "flee" });
+  const visible = game.findVisibleCentralRefugeEnemy(npc, 28);
+  assert.equal(visible, enemy);
+  game.updateCitizenRefuge(npc, null, false, 0.1, visible);
+  assert.equal(npc.refugeState, "outside");
+  assert.ok(Math.hypot(npc.goalX, npc.goalZ) >= 105);
+  assert.ok(Math.hypot(npc.goalX, npc.goalZ + 150) >= 90);
+  const destination = [npc.goalX, npc.goalZ];
+  game.updateCitizenRefuge(npc, null, false, 1);
+  assert.deepEqual([npc.goalX, npc.goalZ], destination);
+  context.centralRefugeAreaUnsafe = false;
+  game.updateCitizenRefuge(npc, null, false, 0.01);
+  assert.equal(npc.refugeState, null);
+  assert.equal(npc.aiState, "travel-village");
+  assert.equal(npc.commutePhase, "village");
+});
+
+test("castle refuge sighting requires a non-lord enemy inside and an unobstructed view", () => {
+  const enemy = { alive: true, role: "bandit", faction: "nomad-bandit", x: 0, z: -25, groundY: 0 };
+  const context = createRefugeContext({
+    npcCrowd: [enemy],
+    getNPCFaction: (npc) => npc.faction,
+    getNPCTargetVisionRange: (_npc, _enemy, range) => range,
+    hasRangedLineOfSight: () => false,
+  });
+  Object.assign(context.npc, { x: 0, z: -35, groundY: 0 });
+  assert.equal(context.game.findVisibleCentralRefugeEnemy(context.npc, 28), null);
+  context.hasRangedLineOfSight = () => true;
+  assert.equal(context.game.findVisibleCentralRefugeEnemy(context.npc, 28), enemy);
+  enemy.z = -30;
+  assert.equal(context.game.findVisibleCentralRefugeEnemy(context.npc, 28), null);
+  enemy.z = -25;
+  enemy.faction = "lord";
+  assert.equal(context.game.findVisibleCentralRefugeEnemy(context.npc, 28), null);
+});
+
+test("a hit does not redirect an outside refugee back to the castle", () => {
+  const context = createRefugeContext({ npcOffscreenWorker: null, vacateFireSeat: () => {} });
+  Object.assign(context.npc, {
+    alive: true, renderActive: true, fireSeatIndex: -1,
+    refugeState: "outside", aiState: "flee", goalX: 120, goalZ: -200,
+  });
+  runInNewContext(`${gameFunction("startCitizenRefuge")}\nthis.startRefuge = startCitizenRefuge;`, context);
+  context.startRefuge(context.npc);
+  assert.equal(context.npc.refugeState, "outside");
+  assert.equal(context.npc.goalX, 120);
+  assert.equal(context.npc.goalZ, -200);
 });
 
 test("citizen vision uses ground-soldier daylight, night and illumination modifiers", () => {
@@ -278,6 +400,8 @@ test("nonlethal damage triggers citizen refuge without requiring line of sight",
     profession: "citizen",
     villageWorkPointIndex: 2,
     renderActive: false,
+    x: -18,
+    z: -150,
   };
   const context = createRefugeContext({
     npcOffscreenWorker: {
@@ -291,6 +415,7 @@ test("nonlethal damage triggers citizen refuge without requiring line of sight",
   });
   context.npcCrowd.push(secondResident);
   context.npcCrowd.push(offscreenResident);
+  context.villageWorkPoints = [{ x: -12, z: -140 }];
   Object.assign(context.npc, {
     renderActive: true, alive: true, health: 100, fireSeatIndex: -1,
   });
@@ -309,6 +434,41 @@ test("nonlethal damage triggers citizen refuge without requiring line of sight",
   assert.equal(workerMessages.length, 1);
   assert.equal(workerMessages[0].index, offscreenResident.index);
   assert.equal(workerMessages[0].generation, offscreenResident.generation);
+});
+
+test("a citizen hit outside the village does not trigger collective refuge", () => {
+  const secondResident = {
+    index: 5,
+    alive: true,
+    role: "civilian",
+    profession: "citizen",
+    villageWorkPointIndex: 1,
+    renderActive: true,
+    refugeState: null,
+    aiState: "wander",
+    navPath: [],
+    fireSeatIndex: -1,
+    x: 2,
+    z: 0,
+  };
+  const context = createRefugeContext({ vacateFireSeat: () => {} });
+  context.npcCrowd.push(secondResident);
+  context.villageWorkPoints = [{ x: 0, z: 0 }];
+  Object.assign(context.npc, {
+    renderActive: true,
+    fireSeatIndex: -1,
+    x: 500,
+    z: 500,
+  });
+  runInNewContext([
+    gameFunction("startCitizenRefugeAfterHit"),
+    gameFunction("startCitizenRefuge"),
+    "this.startRefuge = startCitizenRefugeAfterHit;",
+  ].join("\n"), context);
+
+  context.startRefuge(context.npc);
+  assert.equal(context.npc.refugeState, "flee");
+  assert.equal(secondResident.refugeState, null);
 });
 
 test("a hit during wake handoff is deferred until the citizen returns to the main thread", () => {
@@ -482,6 +642,38 @@ test("visible combat and damage validation recognize hostile bandits attacking c
   assert.equal(context.enemies({ ...bandit, role: "soldier" }, citizen), false);
   assert.equal(context.enemies({ ...bandit, faction: "lord" }, citizen), false);
   assert.equal(context.enemies(bandit, { ...citizen, alive: false }), false);
+});
+
+test("a central bandit's pending citizen attack survives a competing defender target", () => {
+  const citizen = { index: 2, role: "civilian", alive: true, x: 1, z: 0 };
+  const defender = { index: 3, role: "soldier", alive: true, x: 2, z: 0 };
+  const npc = {
+    role: "bandit", faction: "bandit", x: 0, z: 0, attackTimer: 0.4,
+    attackResolved: false, attackTargetIndex: 2, targetIndex: 3,
+    navPath: [], moving: true,
+  };
+  const context = {
+    isBanditCitizenTarget,
+    getNPCCombatTarget: (index) => index === 2 ? citizen : defender,
+    isPhysicallyInsideCity: (target) => Math.abs(target.x) < 28,
+    canNPCFightTarget: () => true,
+    isMeleeWallTarget: () => false,
+    canSoldierEngageTarget: () => false,
+  };
+  runInNewContext([
+    gameFunction("getPendingCentralCitizenAttackTarget"),
+    gameFunction("getNearestVisibleCombatTarget"),
+    gameFunction("engageNPC"),
+    "this.engage = engageNPC; this.pending = getPendingCentralCitizenAttackTarget;",
+  ].join("\n"), context);
+  assert.equal(context.pending(npc), citizen);
+  context.engage(npc, defender, 0.1);
+  assert.equal(npc.targetIndex, citizen.index);
+  assert.equal(npc.attackTargetIndex, citizen.index);
+  assert.equal(npc.attackTimer, 0.4);
+  assert.equal(npc.attackResolved, false);
+  citizen.alive = false;
+  assert.equal(context.pending(npc), null);
 });
 
 test("stuck citizen recovery starts a detour without changing position", () => {
@@ -758,6 +950,9 @@ test("refugees wait when an untargeted hostile is attacking the central gate", (
   let requests = 0;
   const context = {
     npcCrowd: [enemy, citizen], banditCamps: [], castleOwner: "lord",
+    hasCentralRefugeDanger: () => false, villageWorkPoints: [], wallEdge: 30,
+    nomadInvasionSchedule: { batches: [] }, gameStarted: false,
+    areAlliedFactions: (a, b) => a === b,
     villageRefugeThreatScanElapsed: 0, villageRaidActive: false,
     villageRefugeWaitingAtGate: false, centralGateBanditAttacking: false,
     refugeGateOpeningServed: false, refugeGateManualClosure: false,
@@ -794,6 +989,10 @@ test("a sighted distant refugee keeps the opening request until reaching safety"
   const citizen = { index: 0, alive: true, role: "civilian", refugeState: "flee", refugeCastleId: "central", x: 0, z: -65 };
   const context = {
     npcCrowd: [citizen], villageRefugeThreatScanElapsed: 0, villageRefugeSightedIndex: -1,
+    hasCentralRefugeDanger: () => false, villageWorkPoints: [], wallEdge: 30,
+    getNPCFaction: (npc) => npc.faction,
+    nomadInvasionSchedule: { batches: [] }, gameStarted: false,
+    areAlliedFactions: (a, b) => a === b, castleOwner: "lord",
     villageRefugeWaitingAtGate: false, centralGateBanditAttacking: false,
     refugeGateOpeningServed: false, refugeGateManualClosure: false,
     centralCastleHostileNearby: true,

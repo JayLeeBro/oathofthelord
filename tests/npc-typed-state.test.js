@@ -40,6 +40,9 @@ test("typed NPC state stores every numeric hot field in typed arrays", () => {
     z: 2,
     alive: true,
     attackTimer: 0.3,
+    nomadInvasionBatchId: 7,
+    nomadInvasionGoalX: 4.5,
+    nomadInvasionGoalZ: -8.25,
   });
 
   assert.ok(state.buffers.float64 instanceof Float64Array);
@@ -49,4 +52,7 @@ test("typed NPC state stores every numeric hot field in typed arrays", () => {
   assert.equal(typeof npc.x, "number");
   assert.equal(typeof npc.attackTimer, "number");
   assert.equal(typeof npc.alive, "boolean");
+  assert.equal(npc.nomadInvasionBatchId, 7);
+  assert.equal(npc.nomadInvasionGoalX, 4.5);
+  assert.equal(npc.nomadInvasionGoalZ, -8.25);
 });

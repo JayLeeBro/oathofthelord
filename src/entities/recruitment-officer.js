@@ -1,3 +1,5 @@
+export const RECRUITMENT_OFFICER_RESPAWN_SECONDS = 300;
+
 export function isRecruitmentOfficerSeated(npc) {
   return npc.alive && npc.profession === "recruiter" &&
     npc.aiState === "recruitment-desk" && npc.taskPhase === "act";
@@ -10,7 +12,7 @@ export function canRecruitFromOfficer(npc) {
 
 export function advanceRecruitmentOfficerRespawn(state, battleActive, delta) {
   if (battleActive) {
-    state.remaining = 300;
+    state.remaining = RECRUITMENT_OFFICER_RESPAWN_SECONDS;
     state.inBattle = true;
     return false;
   }
@@ -44,3 +46,4 @@ export function getRecruitmentOfficerDuty(npc) {
     ? "seated"
     : "return";
 }
+

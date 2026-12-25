@@ -1,3 +1,5 @@
+import { banditCamp } from "../config/game-config.js";
+
 const CAMP_RADIUS = 9;
 const MIN_CAMP_SPACING = 50;
 const MAX_PLACEMENT_ATTEMPTS = 1000;
@@ -66,7 +68,8 @@ export function findBanditCampLocation(options, existingCamps, maxAttempts) {
 }
 
 export function selectBanditCampLocations(options) {
-  const count = 3 + Math.floor(randomUnit(options.random) * 3);
+  const count = banditCamp.initialMinimum +
+    Math.floor(randomUnit(options.random) * (banditCamp.maximum - banditCamp.initialMinimum + 1));
   const locations = [];
   for (let attempt = 0; attempt < MAX_PLACEMENT_ATTEMPTS && locations.length < count; attempt += 1) {
     const location = tryBanditCampLocation(options, locations);

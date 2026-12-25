@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import { areAlliedFactions } from "../src/core/faction-relationships.js";
 import {
   canDisplayNPCThought,
   canQueueNPCThought,
@@ -33,6 +34,20 @@ test("camp bandit thoughts reflect travel, activities and combat", () => {
   }
   assert.match(chooseBanditCampThought({ aiState: "engage", weaponType: 2 }), /瞄準/);
   assert.match(chooseBanditCampThought({ combatActive: true, weaponType: 0 }), /敵人/);
+});
+
+test("routine central patrol thoughts do not repeat the meal-completion announcement", () => {
+  const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
+  const start = source.indexOf("function chooseNPCThought(");
+  const end = source.indexOf("\n}", start);
+  assert.ok(start >= 0 && end > start);
+  const context = {
+    npc: { role: "soldier", aiState: "solo-patrol" },
+    usesSoldierBehavior: () => true,
+  };
+  const thought = runInNewContext(`${source.slice(start, end + 2)}\nchooseNPCThought(npc);`, context);
+  assert.match(thought, /巡邏/);
+  assert.doesNotMatch(thought, /吃飽/);
 });
 
 test("camp thought timers continue while offscreen without changing other NPCs", () => {
@@ -81,6 +96,7 @@ test("interacting with a camp bandit uses its current activity rather than an ol
     npc, elapsed: 0, crosshairNPCIndex: -1,
     thirdPersonTestMode: true, castleOwner: "lord",
     getNPCFaction: () => "bandit",
+    areAlliedFactions,
     canQueueNPCThought, queueNPCThought, chooseBanditCampThought,
     findNPCAtCrosshair: () => npc,
   };
@@ -105,6 +121,7 @@ test("enemy thoughts can only be read in test mode", () => {
     npc, elapsed: 0, crosshairNPCIndex: -1,
     thirdPersonTestMode: false, castleOwner: "lord",
     getNPCFaction: () => npc.faction,
+    areAlliedFactions,
     canQueueNPCThought, queueNPCThought,
     findNPCAtCrosshair: () => npc,
     chooseNPCThought: () => "敵人的計畫",
@@ -158,6 +175,7 @@ test("NPC thought setters and player interaction respect the same cooldown", () 
     npc, elapsed: 0, crosshairNPCIndex: -1,
     thirdPersonTestMode: false, castleOwner: "lord",
     getNPCFaction: () => "civilian",
+    areAlliedFactions,
     canQueueNPCThought, queueNPCThought,
     findNPCAtCrosshair: () => npc,
     chooseNPCThought: () => "chosen",

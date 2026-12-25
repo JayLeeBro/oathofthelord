@@ -1,16 +1,35 @@
 import * as THREE from "three";
+import { createCastleHealthBarLayout, updateCastleHealthBarLayout } from "../ui/castle-health-bar-layout.js";
 import { createDenseInstances } from "../render/dense-instances.js";
+import { createBurlapSackAssets } from "../render/burlap-sack.js";
 import { SPEAR_GUARD_POSE, SWORD_GUARD_POSE } from "../render/npc-guard-pose.js";
 import { reserveNPCPathPositions, writeNPCPathPoint } from "../debug/npc-path-line-buffer.js";
 import { planRecruitTeleport } from "../debug/recruit-teleport.js";
 import { createNavigationSystem } from "./navigation.js";
+import { findCentralWallRecoveryPoint, isCentralWallNavigationPosition } from "./central-wall-navigation.js";
 import { createNPCSpatialGrid } from "./npc-spatial-grid.js";
-import { beginNPCGuard, canNPCGuard, isGuardThreatInFront, tryNPCGuard } from "../entities/combat-guard.js";
+import { createNomadMountCorpses } from "./nomad-mount-corpses.js";
+import { beginNPCGuard, canNPCGuard, hasRangedShieldGuard, isGuardThreatInFront, tryNPCGuard } from "../entities/combat-guard.js";
+import { applyNomadMountWorkerState, damageNomadMount, releaseNomadMount, updateNomadMountCorpse } from "../entities/nomad-mount.js";
+import { getNomadAttackAimHeight, getNomadRiderHeightOffset, isNomadProjectileSnapshotCurrent, shouldAttackNomadMount } from "../entities/nomad-rider-height.js";
+import { createNomadBanditProfile } from "../entities/nomad-bandit.js";
+import { holdNomadOccupationPatrol, isNomadOccupationGroundPatrol, startNomadOccupationPatrolPause } from "../entities/nomad-occupation-patrol.js";
+import {
+  NOMAD_INVASION_POLICY,
+  advanceNomadInvasionBatch,
+  advanceNomadInvasionSchedule,
+  createNomadInvasionSchedule,
+} from "../entities/nomad-invasion.js";
+import { createNomadInvasionSpawnSearch } from "../entities/nomad-invasion-spawn.js";
+import { updateNomadArcherOrbit } from "../entities/npc-nomad-archer-orbit.js";
+import { createNomadHeadwearInstances } from "../render/nomad-headwear-instances.js";
+import { createNomadHorseInstances } from "../render/nomad-horse-instances.js";
+import { createNomadSabreBlade } from "../render/nomad-sabre.js";
 import {
   createInitialSoldierHungerAssigner,
   getInitialSoldierHunger,
 } from "../entities/npc-initial-hunger.js";
-import { findSpecialistRespawnPosition, scheduleSpecialistRespawn } from "../entities/specialist-respawn.js";
+import { findSpecialistRespawnPosition, getSpecialistDeathMessage, scheduleSpecialistRespawn } from "../entities/specialist-respawn.js";
 import {
   advanceCitizenReplenishment,
   completeCitizenReplenishment,
@@ -18,8 +37,21 @@ import {
   findVillageCitizenSpawnPosition,
 } from "../entities/citizen-replenishment.js";
 import { getGateHitDamage, getNPCMaxHealth } from "./combat-stats.js";
-import { chooseCivilianFleeMultiplier, getNPCMovementState, getNPCSpeedMultiplier } from "./npc-movement-speed.js";
+import { chooseCivilianFleeMultiplier, getNPCMovementState, getNPCTravelSpeed } from "./npc-movement-speed.js";
+import { PLAYER_RUN_SPEED } from "./horse-movement-speed.js";
 import { hasNearbyCastleEnemy } from "./castle-threat.js";
+import {
+  findBanditCastleApproach,
+  isInsideBanditCastleApproach,
+  isOutsideBanditCastleApproaches,
+  writeBanditCastleApproachGoal,
+} from "./bandit-castle-proximity.js";
+import {
+  chooseCitizenEscapePoint,
+  hasCentralRefugeDanger,
+  isCitizenBanditThreat,
+  isCentralRefugeEnemy,
+} from "../entities/citizen-refuge.js";
 import {
   countLivingTerritoryCitizens,
   getTerritoryDefeatReason,
@@ -42,20 +74,46 @@ import {
   hitsPatrolBuilding,
 } from "./patrol-building-bounds.js";
 import {
+  isSegmentBlockedByLargeObstacle,
   NPC_STUCK_FAILSAFE_RADII,
+  NPC_STUCK_MIN_MOVEMENT_DISTANCE,
   NPC_STUCK_RECOVERY_RADII,
+  shouldHoldForNavigationPath,
   startNPCStuckDetour,
   updateNPCStuckDetour,
   updateNPCStuckFailsafe,
 } from "./npc-stuck-detour.js";
 import { createGroves, paintRoads } from "../world/roadside.js";
 import { createCentralTowerLadderTorches } from "../world/central-tower-ladder-torches.js";
+import { createCentralLordHorse } from "../world/central-lord-horse.js";
+import { createHorseUnstickController } from "../entities/horse-unstick.js";
+import { createLordHorseLifecycle, LORD_HORSE_MAX_HEALTH } from "../entities/lord-horse-lifecycle.js";
+import {
+  clampHorseRiderAim,
+  createHorseRiding,
+  getHorseRidingSpeed,
+  turnHorseRiderCamera,
+  turnHorseToward,
+  HORSE_COLLISION_RADIUS,
+  HORSE_NPC_PUSH_RADIUS,
+  HORSE_RIDER_COLLISION_HEIGHT,
+  HORSE_RIDER_HEIGHT,
+} from "../entities/horse-riding.js";
 import { createCentralKitchenDetails } from "../world/central-kitchen-details.js";
 import { createCampfireBench } from "../world/campfire-bench.js";
 import { createRecruitmentStation } from "../world/recruitment-station.js";
 import { createLordChest } from "../world/lord-chest.js";
 import { createBanditCamp, disposeBanditCamp, updateBanditCampFire } from "../world/bandit-camp.js";
-import { hasBanditNearVillage, updateBanditVillageRaidGoal } from "../entities/bandit-village-raid.js";
+import { areAlliedFactions } from "./faction-relationships.js";
+import {
+  hasLivingVillageCivilian,
+  hasBanditAttackingCitizen,
+  hasBanditNearVillage,
+  isBanditVillageHuntTarget,
+  isWithinVillageRaidArea,
+  VILLAGE_RAID_RADIUS,
+  updateBanditVillageRaidGoal,
+} from "../entities/bandit-village-raid.js";
 import { BANDIT_CAMP_SEATS } from "./bandit-camp-layout.js";
 import { findBanditCampLocation, selectBanditCampLocations } from "../world/bandit-camp-placement.js";
 import { createSceneObjectRegistry } from "./scene-object-registry.js";
@@ -114,13 +172,20 @@ import { showDefeatScreen } from "../ui/defeat-screen.js";
 import { showVictoryScreen } from "../ui/victory-screen.js";
 import { createToastController } from "../ui/toast.js";
 import { createNPCMapMarkers } from "../ui/npc-map-markers.js";
+import { createQuestBoard } from "../ui/quest-board.js";
 import { formatOutlyingGarrisonRoster } from "../ui/npc-roster.js";
+import { CENTRAL_QUESTS } from "../data/central-quests.js";
+import {
+  getCentralQuestStatus,
+  getCentralQuestTargets,
+} from "../entities/central-quest-objectives.js";
 import { createPlayerHitAudio } from "../render/player-hit-audio.js";
 import { createGuardAlertAudio } from "../render/guard-alert-audio.js";
 import { selectNPCIntent } from "../entities/npc-ai-state.js";
 import { updateBanditCampRoutine } from "../entities/bandit-camp-routine.js";
 import {
   advanceRecruitmentOfficerRespawn,
+  RECRUITMENT_OFFICER_RESPAWN_SECONDS,
   getRecruitmentOfficerDuty,
   isRecruitmentOfficerSeated,
   canRecruitFromOfficer,
@@ -147,7 +212,17 @@ import {
   createBanditCampReplenishment,
 } from "../entities/bandit-camp-replenishment.js";
 import { isBanditCitizenTarget } from "../entities/bandit-citizen-target.js";
-import { isCitizenEnteringVillageHouse } from "../entities/citizen-village-commute.js";
+import {
+  isCitizenEnteringVillageHouse,
+  isVillageHousePosition,
+} from "../entities/citizen-village-commute.js";
+import {
+  CITIZEN_SACK_PICKUP_ARRIVAL_DISTANCE,
+  CITIZEN_VILLAGE_WORK_DURATION,
+  createCitizenVillageWorkPlan,
+  getCitizenVillageWorkThought,
+  turnTowardCitizenVillageWork,
+} from "../entities/citizen-village-work.js";
 import {
   canApplyOffscreenNPCUpdate,
   clearRetiredNPCTargets,
@@ -156,14 +231,29 @@ import {
 } from "../entities/npc-corpse-lifecycle.js";
 import {
   findRangedFiringPosition,
+  isNomadRetreatPosition,
   isRangedSoldier,
   isRangedTargetSuppressed,
+  prepareNomadArcherFiringPosition,
+  prepareNomadArcherRetreat,
   updateRangedBlockedTimer,
 } from "../entities/npc-ranged-recovery.js";
 import { shouldStartCentralSiegeAfterCombat } from "../entities/npc-central-post-combat.js";
-import { getNPCMeleeAttackRange, getNPCMeleePreferredRange } from "../entities/npc-melee-range.js";
-import { closerCombatTarget } from "../entities/npc-combat-targeting.js";
-import { isNPCTorchCarrier, updateNPCTorch } from "../entities/npc-torch.js";
+import {
+  getNPCMeleeAttackRange,
+  NPC_RANGED_MELEE_SWITCH_DISTANCE,
+  shouldSwitchRangedNPCToMelee,
+} from "../entities/npc-melee-range.js";
+import {
+  canMoveWhileMeleeAttacking,
+  closerCombatTarget,
+} from "../entities/npc-combat-targeting.js";
+import {
+  isNPCHoldingTorch,
+  isNPCTorchCarrier,
+  NPC_TORCH_DRAW_DURATION,
+  updateNPCTorch,
+} from "../entities/npc-torch.js";
 import {
   canDisplayNPCThought,
   canQueueNPCThought,
@@ -183,7 +273,9 @@ import {
   PLAYER_BOLT_BLOCKED_NOTICE_SECONDS,
   createPlayerEquipment,
   findPlayerBoltHit,
+  findNPCTargetBoltHit,
   takePlayerWeapons,
+  togglePlayerBow,
   togglePlayerCrossbow,
   togglePlayerTorch,
 } from "../entities/player-equipment.js";
@@ -200,6 +292,7 @@ import {
 } from "../entities/faction-expedition.js";
 import { createEmbeddedAudioUrl } from "../audio/embedded-audio.js";
 import { createWeaponSoundLimiter } from "../audio/weapon-sound-limiter.js";
+import { playQuestBookPageTurn } from "../audio/quest-book-page-turn.js";
 import { canJumpFromGround } from "../entities/player-jump.js";
 import { createTowerPlatformPlayerTest } from "../debug/tower-platform-player-test.js";
 import { createOutlyingCastleJumpTest } from "../debug/outlying-castle-jump-test.js";
@@ -243,6 +336,7 @@ import {
   getOutlyingGarrisonRoute,
   getOutlyingFactionArmyLabel,
   isOutlyingGarrisonTarget,
+  isOutlyingGarrisonWallPositionWalkable,
   pickMissingOutlyingGarrisonSpawnIndex,
   getOutlyingCastleLocalPosition,
   getOutlyingCastleGarrisonSurface,
@@ -267,6 +361,10 @@ const {
   controlsButton,
   controlsDialog,
   controlsClose,
+  questBoardDialog,
+  questBoardList,
+  questBoardClose,
+  questTargetMarkerLayer,
   settingsForm,
   settingsCancel,
   settingsError,
@@ -280,10 +378,14 @@ const {
   territoryPopulationLabel,
   playerHealthLabel,
   playerHealthBar,
+  lordHorseHealth,
+  lordHorseHealthValue,
+  lordHorseHealthBar,
   npcRosterLabel,
   outlyingGarrisonLabel,
   gatePrompt,
   gatePromptLabel,
+  horseUnstickPrompt,
   recruitmentPicker,
   recruitmentAvailable,
   recruitmentCount,
@@ -309,7 +411,22 @@ const {
   effectsVolumeValue,
   viewDistanceValue,
 } = createGameElements(document);
+document.body.append(questTargetMarkerLayer);
 const toastController = createToastController(toastElement);
+const questBoard = createQuestBoard({
+  documentRoot: document,
+  dialog: questBoardDialog,
+  list: questBoardList,
+  closeButton: questBoardClose,
+  targetMarkerLayer: questTargetMarkerLayer,
+  playPageTurnSound: () =>
+    playQuestBookPageTurn(weaponAudioContext, effectsVolume),
+  onTrackChange: updateQuestObjectiveMarker,
+  onClose() {
+    document.body.classList.remove("quest-board-open");
+    if (!gameOver) startGame();
+  },
+});
 let crosshairNPCIndex = -1;
 let castleBannerFocused = false;
 let bannerPickerOpen = false;
@@ -366,6 +483,7 @@ const {
   shieldDefenseBonus,
   npcWeaponAttackBonus,
   npcSpearHeavyArmorBonus,
+  npcSpearMountedBonus,
   npcRunAnimationSpeedMultiplier,
   npcAttackDuration,
   corpseLifetime,
@@ -417,7 +535,11 @@ let refugeGateProtectionRemaining = 0;
 let centralCastleHostileNearby = false;
 let centralCastleThreatSeen = false;
 let villageRaidActive = false;
+let centralRefugeAreaUnsafe = false;
+const citizenEscapePoint = { x: 0, z: 0 };
+const banditVillageSiegeGoal = { x: 0, z: 0 };
 let villageBanditAlertActive = false;
+let villageBanditAttackAlertActive = false;
 let centralGateBanditAttacking = false;
 let centralGateAttackUntil = 0;
 let villageRefugeWaitingAtGate = false;
@@ -470,7 +592,7 @@ function retargetExpeditionCrossingCentral(npc) {
     !npc.factionExpedition ||
     !npc.factionDeparted ||
     npc.targetCastleId === "central" ||
-    getNPCFaction(npc) === castleOwner
+    areAlliedFactions(getNPCFaction(npc), castleOwner)
   ) return false;
   const approachExtent = wallEdge + 48;
   if (
@@ -491,10 +613,10 @@ function retargetExpeditionCrossingCentral(npc) {
   return true;
 }
 
-function assignPostCombatCentralSiege(npc) {
+function assignPostCombatCentralSiege(npc, resetExisting = false) {
   npc.centralPostCombatPending = false;
   npc.centralPostCombatOrder = true;
-  if (npc.targetCastleId === "central" && !npc.occupationGarrison) return;
+  if (npc.targetCastleId === "central" && !npc.occupationGarrison && !resetExisting) return;
   const wasOutlyingGarrison = Boolean(npc.homeCastleId);
   npc.targetCastleId = "central";
   npc.homeCastleId = null;
@@ -1096,6 +1218,7 @@ scene.add(moonlight.target);
 const dayNightPhaseDurationSeconds = dayNight.phaseDurationSeconds;
 const dayNightCycleDurationSeconds = dayNightPhaseDurationSeconds * 2;
 const initialDayNightPhase = dayNight.initialPhase;
+let dayNightStartElapsed = null;
 const defaultWeatherType = weather.defaultType;
 const skyAnchor = new THREE.Group();
 scene.add(skyAnchor);
@@ -1225,7 +1348,7 @@ function getNPCFaction(npc) {
 
 function isNPCEnemyOfCastle(npc) {
   const faction = getNPCFaction(npc);
-  return faction !== "civilian" && faction !== castleOwner;
+  return faction !== "civilian" && !areAlliedFactions(faction, castleOwner);
 }
 
 function isArmedNPC(npc) {
@@ -1241,6 +1364,8 @@ function areArmedEnemies(attacker, target) {
     isArmedNPC(attacker) &&
     (target?.isPlayer
       ? canTargetPlayer(attacker, getNPCFaction(attacker), target)
+      : target?.isLordHorse
+        ? target.alive && horseRiding?.mounted && !target.invulnerable
       : isArmedNPC(target) || isBanditCitizenTarget(attacker, target)) &&
     areOpposingFactions(attacker, target)
   );
@@ -1250,8 +1375,30 @@ function isCastleAttacker(npc) {
   return (
     npc.targetCastleId === "central" &&
     getNPCFaction(npc) !== "civilian" &&
-    getNPCFaction(npc) !== castleOwner
+    !areAlliedFactions(getNPCFaction(npc), castleOwner)
   );
+}
+
+function cancelAlliedCentralSiege(npc) {
+  const faction = getNPCFaction(npc);
+  if (
+    npc.targetCastleId !== "central" ||
+    faction === castleOwner ||
+    !areAlliedFactions(faction, castleOwner)
+  ) return false;
+  npc.targetCastleId = null;
+  npc.centralPostCombatPending = false;
+  npc.centralPostCombatOrder = false;
+  if (!npc.combatActive) {
+    npc.aiState = "guard";
+    npc.goalX = npc.x;
+    npc.goalZ = npc.z;
+    npc.navPath.length = 0;
+    npc.navPathPending = false;
+    npc.navPathRequestId = -1;
+    npc.navRetryTimer = 0;
+  }
+  return true;
 }
 
 function isFactionExpeditionAttackingCentral(npc) {
@@ -1259,7 +1406,7 @@ function isFactionExpeditionAttackingCentral(npc) {
     npc?.factionExpedition &&
     npc.factionDeparted &&
     npc.targetCastleId === "central" &&
-    getNPCFaction(npc) !== castleOwner
+    !areAlliedFactions(getNPCFaction(npc), castleOwner)
   );
 }
 
@@ -1471,7 +1618,8 @@ function usesSoldierBehavior(npc) {
 }
 
 function updateDayNight(nowSeconds, rainActive) {
-  const phase = initialDayNightPhase + (nowSeconds / dayNightCycleDurationSeconds);
+  const phase = initialDayNightPhase +
+    ((nowSeconds - (dayNightStartElapsed ?? nowSeconds)) / dayNightCycleDurationSeconds);
   const normalizedPhase = phase - Math.floor(phase);
   const orbit = normalizedPhase * Math.PI * 2;
   const sunHeight = Math.sin(orbit);
@@ -1626,8 +1774,10 @@ function updateDayNight(nowSeconds, rainActive) {
     const dx = camp.x - player.position.x;
     const dz = camp.z - player.position.z;
     const distanceSquared = dx * dx + dz * dz;
-    if (distanceSquared < 80 * 80) updateBanditCampFire(camp.root, nowSeconds);
-    if (distanceSquared >= 45 * 45) continue;
+    if (camp.root.visible && distanceSquared < 80 * 80) {
+      updateBanditCampFire(camp.root, nowSeconds);
+    }
+    if (!camp.root.visible || distanceSquared >= 45 * 45) continue;
     const light = banditCampLights[activeCampLights];
     activeCampLights += 1;
     light.visible = true;
@@ -2719,6 +2869,13 @@ const centralTowerLineOfSight = {
 const towerInwardWallExtra = 1.2 * fortificationScale;
 const towerRadiusAt = (height) =>
   THREE.MathUtils.lerp(towerOuterRadius, towerUpperOuterRadius, height / towerBodyHeight);
+const centralWallNavigation = {
+  extent: wallEdge,
+  halfWidth: (wallThickness + 2 * fortificationScale) / 2,
+  groundY: wallTopY,
+  towerRadius: towerRadiusAt(wallTopY) - towerInwardWallExtra,
+  towers: towerPositions,
+};
 const towerUpperMaterial = towerMaterial.clone();
 towerUpperMaterial.side = THREE.DoubleSide;
 const towerPassageAngleStep = (Math.PI * 2) / 72;
@@ -4567,7 +4724,7 @@ function updateCastleBannerSelection(patternIndex, closePicker = true) {
     console.warn("Unable to save the selected castle banner.", error);
   }
 
-  bannerSelectionLabel.textContent = `目前旗幟：${castleBannerPatterns[patternIndex].name}`;
+  bannerSelectionLabel.textContent = `目前旗幟：${castleBannerPatterns[patternIndex].selectionName}`;
   updateMapCastleFactionMarker();
   if (closePicker) {
     for (const castle of outlyingCastles) {
@@ -4591,7 +4748,7 @@ function updateCastleBannerSelection(patternIndex, closePicker = true) {
   }
   if (closePicker) {
     closeCastleBannerPicker();
-    showToast(`領主旗幟已更換為「${castleBannerPatterns[patternIndex].name}」。`);
+    showToast(`領主旗幟已更換為「${castleBannerPatterns[patternIndex].selectionName}」。`);
   }
 }
 
@@ -4622,9 +4779,9 @@ for (const [index, pattern] of castleBannerPatterns.entries()) {
   );
   preview.src = previewTexture.userData.preview;
   previewTexture.dispose();
-  preview.alt = `${pattern.name}旗幟圖案`;
+  preview.alt = `${pattern.selectionName}旗幟圖案`;
   const name = document.createElement("span");
-  name.textContent = `${index + 1}. ${pattern.name}`;
+  name.textContent = `${index + 1}. ${pattern.selectionName}`;
   button.append(preview, name);
   button.addEventListener("click", () => updateCastleBannerSelection(index));
   bannerPatternGrid.append(button);
@@ -4636,7 +4793,7 @@ for (const [index, pattern] of castleBannerPatterns.entries()) {
     bannerSliceStarted = performance.now();
   }
 }
-bannerSelectionLabel.textContent = `目前旗幟：${castleBannerPatterns[selectedCastleBannerPattern].name}`;
+bannerSelectionLabel.textContent = `目前旗幟：${castleBannerPatterns[selectedCastleBannerPattern].selectionName}`;
 updateCastleBannerSelection(selectedCastleBannerPattern, false);
 
 function updateMapCastleFactionMarker() {
@@ -4661,7 +4818,7 @@ function updateMapCastleFactionMarker() {
     : `${factionName}派系旗幟`;
   const factionLabel = isLordFaction
     ? "領主派"
-    : factionArmyName;
+    : castleOwner === "nomad-bandit" ? factionName : factionArmyName;
   mapCastleFaction.textContent = factionLabel;
   mapCastleMarker.setAttribute(
     "aria-label",
@@ -4772,6 +4929,19 @@ const settlementPackage = createCastleVillagePackage({
 });
 await window.updateLoadingProgress(5, "正在建造中央聚落與周邊城塞");
 const villageWorkPoints = settlementPackage.workPoints;
+const villageWorkSites = settlementPackage.workSites;
+if (villageWorkPoints.length === 0) {
+  throw new Error("The central village requires at least one work point.");
+}
+const villageObjectiveTarget = { x: 0, y: 0, z: 0 };
+for (const point of villageWorkPoints) {
+  villageObjectiveTarget.x += point.x;
+  villageObjectiveTarget.z += point.z;
+}
+villageObjectiveTarget.x /= villageWorkPoints.length;
+villageObjectiveTarget.z /= villageWorkPoints.length;
+villageObjectiveTarget.y =
+  getTerrainHeight(villageObjectiveTarget.x, villageObjectiveTarget.z) + 2;
 const recruitmentFurniture = createRecruitmentStation();
 recruitmentFurniture.root.position.set(
   castleCenter.x + 14,
@@ -4806,6 +4976,7 @@ window.addEventListener("pagehide", (event) => {
     recruitmentFurniture.dispose();
     centralTowerLadderTorches.dispose();
     kitchenDetails.dispose();
+    settlementPackage.village?.dispose();
   }
 });
 const villageWorkPointsForOffscreen = villageWorkPoints.map((point) => ({
@@ -4815,6 +4986,32 @@ const villageWorkPointsForOffscreen = villageWorkPoints.map((point) => ({
   scale: point.scale,
   depth: point.depth,
 }));
+const villageWorkSitesForOffscreen = {
+  farm: villageWorkSites.farm.map((site) => ({ ...site })),
+  well: { ...villageWorkSites.well },
+  sackPickup: { ...villageWorkSites.sackPickup },
+  sackDelivery: { ...villageWorkSites.sackDelivery },
+};
+let centralLordHorse = createCentralLordHorse();
+let lordHorseRespawnTimer = null;
+const centralLordHorseX = castleCenter.x - castleWidth / 2 - 4.5;
+centralLordHorse.root.position.set(
+  centralLordHorseX,
+  getTerrainHeight(centralLordHorseX, castleCenter.z),
+  castleCenter.z,
+);
+centralLordHorse.root.rotation.y = 0;
+let centralHorseRegistration = sceneObjectRegistry.registerSceneObject(centralLordHorse.root, {
+  id: "central-lord-horse",
+  groundOriginAligned: true,
+  trackObstacleOwner: true,
+});
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) {
+    if (lordHorseRespawnTimer !== null) clearTimeout(lordHorseRespawnTimer);
+    centralLordHorse?.dispose();
+  }
+});
 await window.updateLoadingProgress(6, "中央聚落完成，正在配置周邊領地");
 const outlyingCastles = createOutlyingCastleSystem({
   layouts: OUTLYING_CASTLE_LAYOUTS,
@@ -4830,6 +5027,20 @@ await window.yieldForLoadingWork();
 const outlyingCastlesById = new Map(
   outlyingCastles.map((castle) => [castle.id, castle]),
 );
+const banditCastleZones = [
+  { id: "central", x: 0, z: 0, wallHalfExtent: wallEdge, rotationCosine: 1, rotationSine: 0, faction: castleOwner },
+  ...outlyingCastles.map((castle) => ({
+    id: castle.id, x: castle.x, z: castle.z, wallHalfExtent: castle.wallHalfExtent,
+    rotationCosine: castle.rotationCosine, rotationSine: castle.rotationSine,
+    faction: castle.faction,
+  })),
+];
+function updateBanditCastleZoneFactions() {
+  banditCastleZones[0].faction = castleOwner;
+  for (let index = 0; index < outlyingCastles.length; index += 1) {
+    banditCastleZones[index + 1].faction = outlyingCastles[index].faction;
+  }
+}
 const { groups: treeGroups, locations: treeLocations, obstacles: treeObstacles } = createGroves(
   terrainSystem,
   worldHalfExtent,
@@ -4993,6 +5204,27 @@ createNavigationSystem(
 });
 
 const player = new THREE.Group();
+let horseRiding = null;
+const LORD_HORSE_COMBATANT_INDEX = 2147483646;
+let lordHorseGeneration = 0;
+const lordHorseCombatant = {
+  index: LORD_HORSE_COMBATANT_INDEX,
+  isLordHorse: true,
+  role: "horse",
+  faction: "lord",
+  weaponType: 0,
+  scale: 1,
+  renderActive: true,
+  get generation() { return lordHorseGeneration; },
+  get alive() { return lordHorseLifecycle.alive; },
+  get invulnerable() { return Boolean(horseRiding?.mounted && playerCombatant.invulnerable); },
+  get x() { return centralLordHorse?.root.position.x ?? centralLordHorseX; },
+  get z() { return centralLordHorse?.root.position.z ?? castleCenter.z; },
+  get groundY() { return centralLordHorse?.root.position.y ?? getTerrainHeight(centralLordHorseX, castleCenter.z); },
+  get moving() { return playerCombatant.moving; },
+  get motionVelocityX() { return playerCombatant.motionVelocityX; },
+  get motionVelocityZ() { return playerCombatant.motionVelocityZ; },
+};
 const playerCombatant = {
   index: PLAYER_COMBATANT_INDEX,
   isPlayer: true,
@@ -5012,8 +5244,12 @@ const playerCombatant = {
   motionVelocityZ: 0,
   get x() { return player.position.x; },
   get z() { return player.position.z; },
-  get groundY() { return player.position.y; },
-  get heading() { return playerFacingAngle; },
+  get groundY() { return player.position.y + (horseRiding?.mounted ? HORSE_RIDER_HEIGHT : 0); },
+  get heading() {
+    return horseRiding?.mounted && (playerSwordEquipped || playerSwordTransitionTimer > 0 || playerEquipment.bow)
+      ? clampHorseRiderAim(mountedHorseHeading, thirdPersonView && !godMapViewActive ? thirdPersonOrbitAngle : cameraAngle)
+      : playerFacingAngle;
+  },
 };
 playerHealthLabel.textContent = `${playerCombatant.health} / ${playerCombatant.maxHealth}`;
 playerHealthBar.max = playerCombatant.maxHealth;
@@ -5022,7 +5258,9 @@ const PLAYER_HEALTH_REGEN_INTERVAL = 30;
 let playerHealthRegenTimer = 0;
 
 function getNPCCombatTarget(index) {
-  return index === PLAYER_COMBATANT_INDEX ? playerCombatant : npcCrowd[index];
+  return index === PLAYER_COMBATANT_INDEX ? playerCombatant
+    : index === LORD_HORSE_COMBATANT_INDEX ? lordHorseCombatant
+    : npcCrowd[index];
 }
 const lordClothMaterial = new THREE.MeshStandardMaterial({ color: "#294b43", roughness: 0.88 });
 const lordCapeMaterial = new THREE.MeshStandardMaterial({
@@ -5116,14 +5354,20 @@ const playerArms = [];
 const playerHands = [];
 const playerArmParts = [];
 const playerEquipment = createPlayerEquipment();
-const playerBoltHit = { target: null, fraction: Infinity };
+const playerBoltHit = { target: null, fraction: Infinity, hitMount: false };
+const playerSwordHit = { hitMount: false };
 const playerBoltDirection = new THREE.Vector3();
 const playerBoltAim = new THREE.Vector3();
+const playerBowMuzzle = new THREE.Vector3();
 const playerTorchPosition = new THREE.Vector3();
 let playerSwordEquipped = false;
 let playerGuardHeld = false;
 let playerAttackTimer = 0;
 let playerAttackCooldown = 0;
+let playerBowShotPending = false;
+let playerBowDrawProgress = 0;
+let playerBowReleaseRemaining = 0;
+let playerBowReleasePull = 0;
 let playerSwordTransitionTimer = 0;
 let playerSwordTransitionDirection = 0;
 const playerSwordTransitionDuration = 0.68;
@@ -5247,6 +5491,12 @@ playerSwordSheath.position.set(-0.32, 0.91, -0.18);
 playerSwordSheath.rotation.set(-0.36, -Math.PI / 2 - 0.08, Math.PI + 0.42);
 playerSwordSheath.visible = false;
 player.add(playerSwordSheath);
+const playerVisual = new THREE.Group();
+while (player.children.length) playerVisual.add(player.children[0]);
+const playerUpperBody = new THREE.Group();
+playerVisual.add(playerUpperBody);
+playerUpperBody.add(lordTorso, lordBreastplate, lordCape, lordGreatHelm, ...playerArms);
+player.add(playerVisual);
 player.scale.y = lordHeightScale;
 player.position.set(0, 0, 0);
 player.visible = true;
@@ -5577,9 +5827,10 @@ function getCollisionBoxYBounds(box, x) {
   };
 }
 
-function hitsCollisionBoxes(boxes, x, z, actorY, actorHeight, actorRadius) {
+function hitsCollisionBoxes(boxes, x, z, actorY, actorHeight, actorRadius, ignoredSceneObjectId = null) {
   const actorTop = actorY + actorHeight;
   for (const box of boxes) {
+    if (ignoredSceneObjectId !== null && box.sceneObjectId === ignoredSceneObjectId) continue;
     if (!overlapsCollisionBoxXZ(box, x, z, actorRadius)) continue;
     const bounds = box.roofSurface ? getCollisionBoxYBounds(box, x) : box;
     const { minY, maxY } = bounds;
@@ -5917,10 +6168,10 @@ function hasRangedLineOfSight(shooter, target) {
     )
   ) return false;
   const shooterX = Math.round(shooter.x * 2);
-  const shooterY = Math.round(shooter.groundY * 2);
+  const shooterY = Math.round((shooter.groundY + getNomadRiderHeightOffset(shooter)) * 2);
   const shooterZ = Math.round(shooter.z * 2);
   const targetX = Math.round(target.x * 2);
-  const targetY = Math.round(target.groundY * 2);
+  const targetY = Math.round(getNomadAttackAimHeight(shooter, target, 0.9) * 2);
   const targetZ = Math.round(target.z * 2);
   const outlyingGateState = outlyingCastles
     .map((castle) =>
@@ -5948,10 +6199,10 @@ function hasRangedLineOfSight(shooter, target) {
   }
   const visible = !isGateBlockingAttack(shooter, target) && !isRangedLineBlocked(
     shooter.x,
-    shooter.groundY + 1.16,
+    shooter.groundY + getNomadRiderHeightOffset(shooter) + 1.16,
     shooter.z,
     target.x,
-    target.groundY + 0.9,
+    getNomadAttackAimHeight(shooter, target, 0.9),
     target.z,
   );
   shooter.rangedLineOfSightCache.set(cacheKey, {
@@ -5978,8 +6229,8 @@ function isGateBlockingAttack(attacker, target) {
   ) {
     return false;
   }
-  const startY = attacker.groundY + 1.16;
-  const endY = target.groundY + 0.9;
+  const startY = attacker.groundY + getNomadRiderHeightOffset(attacker) + 1.16;
+  const endY = getNomadAttackAimHeight(attacker, target, 0.9);
   if (gateOpenAmount <= 0.01 && gateTargetOpenAmount <= 0.01) {
     const intersection = getLineBoxIntersection(
       attacker.x,
@@ -6002,7 +6253,7 @@ function isGateBlockingAttack(attacker, target) {
   }
   const distance = Math.hypot(
     target.x - attacker.x,
-    target.groundY - attacker.groundY,
+    endY - startY,
     target.z - attacker.z,
   );
   const samples = Math.max(1, Math.ceil(distance / 0.12));
@@ -6062,40 +6313,27 @@ function hitsStairRailings(x, z, actorY, actorHeight, actorRadius) {
   );
 }
 
-function hitsTower(x, z, actorY, actorHeight, actorRadius) {
+function hitsTower(x, z, actorY, actorHeight, actorRadius, includeRoof = true) {
   const actorTop = actorY + actorHeight;
   for (const tower of towerPositions) {
     const dx = x - tower.x;
     const dz = z - tower.z;
     const distance = Math.hypot(dx, dz);
 
-    if (actorY < wallTopY && actorTop > 0 && distance < 10 * fortificationScale + actorRadius) {
-      if (distance < 0.001 && tower.passageDirections.length > 0) {
-        continue;
-      }
-      const angle = (Math.atan2(dx, dz) + Math.PI * 2) % (Math.PI * 2);
-      const openingHalfAngle =
-        towerPassageHalfAngle +
-        Math.asin(Math.min(1, actorRadius / Math.max(distance, actorRadius)));
-      const isPassageOpening = tower.passageDirections.some(([directionX, directionZ]) => {
-        const openingAngle =
-          (Math.atan2(directionX, directionZ) + Math.PI * 2) % (Math.PI * 2);
-        const difference = Math.abs(angle - openingAngle);
-        return Math.min(difference, Math.PI * 2 - difference) < openingHalfAngle;
-      });
-      if (!isPassageOpening) return true;
+    if (actorY < wallTopY && actorTop > 0) {
+      const baseRadius = towerRadiusAt(Math.max(0, actorY));
+      if (distance < baseRadius + actorRadius) return true;
     }
 
     if (actorY < towerPassageTopY && actorTop > wallTopY) {
+      const passageBottom = Math.max(actorY, wallTopY);
+      const passageTop = Math.min(actorTop, towerPassageTopY);
       const passageInnerRadius =
-        Math.min(
-          towerRadiusAt(wallTopY),
-          towerRadiusAt(towerPassageTopY),
-        ) - towerInwardWallExtra;
-      const passageOuterRadius = Math.max(towerRadiusAt(wallTopY), towerRadiusAt(towerPassageTopY));
+        towerRadiusAt(passageTop) - towerInwardWallExtra;
+      const passageOuterRadius = towerRadiusAt(passageBottom);
       const touchesPassageBand =
-        distance + actorRadius >= passageInnerRadius &&
-        distance - actorRadius <= passageOuterRadius;
+        distance + actorRadius > passageInnerRadius &&
+        distance - actorRadius < passageOuterRadius;
       if (touchesPassageBand) {
         const angle = (Math.atan2(dx, dz) + Math.PI * 2) % (Math.PI * 2);
         const openingHalfAngle = towerPassageHalfAngle;
@@ -6116,12 +6354,13 @@ function hitsTower(x, z, actorY, actorHeight, actorRadius) {
       }
     }
 
+    const upperBodyBottom = Math.max(actorY, towerPassageTopY);
+    const upperBodyTop = Math.min(actorTop, towerBodyHeight);
     if (
-      actorY < towerBodyHeight &&
-      actorTop > towerPassageTopY &&
-      distance + actorRadius >=
-        towerUpperOuterRadius - towerInwardWallExtra &&
-      distance - actorRadius <= towerUpperOuterRadius
+      upperBodyBottom < upperBodyTop &&
+      distance + actorRadius >
+        towerRadiusAt(upperBodyTop) - towerInwardWallExtra &&
+      distance - actorRadius < towerRadiusAt(upperBodyBottom)
     ) {
       return true;
     }
@@ -6129,9 +6368,10 @@ function hitsTower(x, z, actorY, actorHeight, actorRadius) {
     const capBottom = towerBodyHeight;
     const capTop = towerBodyHeight + 1.4 * fortificationScale;
     if (
+      includeRoof &&
       actorY < capTop &&
       actorTop > capBottom &&
-      distance < 10 * fortificationScale + actorRadius
+      distance < towerOuterRadius + actorRadius
     ) {
       return true;
     }
@@ -6139,10 +6379,20 @@ function hitsTower(x, z, actorY, actorHeight, actorRadius) {
   return false;
 }
 
-function hitsNPC(x, z, actorY, actorHeight, actorRadius) {
+function getTowerInteriorFloorRadius(actorRadius) {
+  return Math.max(
+    0,
+    Math.min(
+      towerUpperOuterRadius - towerInwardWallExtra + 0.18,
+      towerRadiusAt(wallTopY) - towerInwardWallExtra - actorRadius,
+    ),
+  );
+}
+
+function hitsNPC(x, z, actorY, actorHeight, actorRadius, includeOffscreen = false) {
   const actorTop = actorY + actorHeight;
   for (const npc of npcCrowd) {
-    if (!npc.alive || !npc.renderActive) continue;
+    if (!npc.alive || (!includeOffscreen && !npc.renderActive)) continue;
     const npcHeight = npcCollisionHeight * npc.scale;
     if (actorTop <= npc.groundY || actorY >= npc.groundY + npcHeight) continue;
     const dx = x - npc.x;
@@ -6153,30 +6403,38 @@ function hitsNPC(x, z, actorY, actorHeight, actorRadius) {
   return false;
 }
 
-function hitsPlayerObstacle(x, z, actorY = player.position.y) {
+function hitsPlayerObstacle(
+  x,
+  z,
+  actorY = player.position.y,
+  actorHeight = playerCollisionHeight,
+  actorRadius = playerCollisionRadius,
+  ignoredSceneObjectId = null,
+) {
   const inOutlyingGate =
-    isOutlyingCastleGatePassage(x, z, actorY, playerCollisionHeight);
+    isOutlyingCastleGatePassage(x, z, actorY, actorHeight);
   return (
-    hitsOutlyingCastleGate(x, z, actorY, playerCollisionHeight, playerCollisionRadius) ||
-    hitsCityWall(x, z, actorY, playerCollisionHeight, playerCollisionRadius) ||
-    hitsTower(x, z, actorY, playerCollisionHeight, playerCollisionRadius) ||
-    hitsWallCrenels(x, z, actorY, playerCollisionHeight, playerCollisionRadius) ||
-    hitsStairRailings(x, z, actorY, playerCollisionHeight, playerCollisionRadius) ||
+    hitsOutlyingCastleGate(x, z, actorY, actorHeight, actorRadius) ||
+    hitsCityWall(x, z, actorY, actorHeight, actorRadius) ||
+    hitsTower(x, z, actorY, actorHeight, actorRadius) ||
+    hitsWallCrenels(x, z, actorY, actorHeight, actorRadius) ||
+    hitsStairRailings(x, z, actorY, actorHeight, actorRadius) ||
     hitsCollisionBoxes(
       towerLintelCollisionBoxes,
       x,
       z,
       actorY,
-      playerCollisionHeight,
-      playerCollisionRadius,
+      actorHeight,
+      actorRadius,
     ) ||
     (!inOutlyingGate && hitsCollisionBoxes(
       getNearbyStructureCollisionBoxes(x, z),
       x,
       z,
       actorY,
-      playerCollisionHeight,
-      playerCollisionRadius,
+      actorHeight,
+      actorRadius,
+      ignoredSceneObjectId,
     ))
   );
 }
@@ -6261,8 +6519,7 @@ function getPlayerSurfaceHeight(x, z, actorY) {
       const dx = x - tower.x;
       const dz = z - tower.z;
       const interiorFloorRadius =
-        towerUpperOuterRadius - towerInwardWallExtra +
-        playerCollisionRadius + 0.18;
+        getTowerInteriorFloorRadius(playerCollisionRadius);
       if (dx * dx + dz * dz <= interiorFloorRadius * interiorFloorRadius) {
         surface = Math.max(surface, wallTopY);
       }
@@ -6285,6 +6542,8 @@ function getPlayerSurfaceHeight(x, z, actorY) {
 }
 
 function resolvePlayerVerticalMotion(x, z, startY, endY) {
+  const actorHeight = horseRiding?.mounted ? HORSE_RIDER_COLLISION_HEIGHT : playerCollisionHeight;
+  const actorRadius = horseRiding?.mounted ? HORSE_COLLISION_RADIUS : playerCollisionRadius;
   let resolvedY = endY;
   for (const boxes of [wallCollisionBoxes, stairRailingCollisionBoxes, stairSolidCollisionBoxes, stairWallCollisionBoxes, towerLintelCollisionBoxes, getNearbyStructureCollisionBoxes(x, z)]) {
     for (const box of boxes) {
@@ -6293,15 +6552,36 @@ function resolvePlayerVerticalMotion(x, z, startY, endY) {
       const crossesBottom =
         endY > startY &&
         startY < maxY - 0.0001 &&
-        startY + playerCollisionHeight <= minY &&
-        resolvedY + playerCollisionHeight > minY;
+        startY + actorHeight <= minY &&
+        resolvedY + actorHeight > minY;
       if (!crossesTop && !crossesBottom) continue;
-      if (!overlapsCollisionBoxXZ(box, x, z, playerCollisionRadius)) continue;
+      if (!overlapsCollisionBoxXZ(box, x, z, actorRadius)) continue;
       if (crossesTop) {
         resolvedY = maxY;
       } else {
-        resolvedY = minY - playerCollisionHeight;
+        resolvedY = minY - actorHeight;
       }
+    }
+  }
+  if (
+    !towerLadderClimb &&
+    resolvedY !== startY &&
+    !hitsTower(x, z, startY, actorHeight, actorRadius, false)
+  ) {
+    const sampleCount = Math.max(
+      1,
+      Math.ceil(Math.abs(resolvedY - startY) / 0.12),
+    );
+    let safeY = startY;
+    for (let sample = 1; sample <= sampleCount; sample += 1) {
+      const sampleY =
+        startY + (resolvedY - startY) * sample / sampleCount;
+      if (hitsTower(x, z, sampleY, actorHeight, actorRadius, false)) {
+        resolvedY = safeY;
+        jumpVelocity = 0;
+        break;
+      }
+      safeY = sampleY;
     }
   }
   if (!towerLadderClimb && endY > startY) {
@@ -6309,13 +6589,13 @@ function resolvePlayerVerticalMotion(x, z, startY, endY) {
       const dx = x - tower.x;
       const dz = z - tower.z;
       const roofRadius =
-        towerOuterRadius + playerCollisionRadius - 0.12;
+        towerOuterRadius + actorRadius - 0.12;
       if (dx * dx + dz * dz > roofRadius * roofRadius) continue;
       if (
-        startY + playerCollisionHeight <= towerBodyHeight &&
-        resolvedY + playerCollisionHeight > towerBodyHeight
+        startY + actorHeight <= towerBodyHeight &&
+        resolvedY + actorHeight > towerBodyHeight
       ) {
-        resolvedY = towerBodyHeight - playerCollisionHeight;
+        resolvedY = towerBodyHeight - actorHeight;
         jumpVelocity = 0;
       }
     }
@@ -6324,18 +6604,24 @@ function resolvePlayerVerticalMotion(x, z, startY, endY) {
     for (const tower of towerPositions) {
       const dx = x - tower.x;
       const dz = z - tower.z;
-      const interiorRadius =
+      const towerTopInteriorRadius =
         towerUpperOuterRadius - towerInwardWallExtra +
         playerCollisionRadius + 0.18;
-      const isInsideTower =
-        dx * dx + dz * dz <= interiorRadius * interiorRadius;
-      if (!isInsideTower) continue;
-
-      if (startY >= wallTopY - 0.001 && resolvedY < wallTopY) {
+      const distanceSquared = dx * dx + dz * dz;
+      if (
+        distanceSquared <=
+          getTowerInteriorFloorRadius(playerCollisionRadius) ** 2 &&
+        startY >= wallTopY - 0.001 &&
+        resolvedY < wallTopY
+      ) {
         resolvedY = wallTopY;
         jumpVelocity = 0;
       }
-      if (startY >= towerTopY - 0.001 && resolvedY < towerTopY) {
+      if (
+        distanceSquared <= towerTopInteriorRadius ** 2 &&
+        startY >= towerTopY - 0.001 &&
+        resolvedY < towerTopY
+      ) {
         resolvedY = towerTopY;
         jumpVelocity = 0;
       }
@@ -6346,8 +6632,7 @@ function resolvePlayerVerticalMotion(x, z, startY, endY) {
       const dx = x - tower.x;
       const dz = z - tower.z;
       const interiorFloorRadius =
-        towerUpperOuterRadius - towerInwardWallExtra +
-        playerCollisionRadius + 0.18;
+        getTowerInteriorFloorRadius(actorRadius);
       if (
         dx * dx + dz * dz <= interiorFloorRadius * interiorFloorRadius &&
         startY >= wallTopY - 0.08 &&
@@ -6421,6 +6706,32 @@ const npcArtisanHammerHandles = new THREE.InstancedMesh(
 const npcArtisanHammerHeads = new THREE.InstancedMesh(
   new THREE.BoxGeometry(0.28, 0.11, 0.14),
   new THREE.MeshStandardMaterial({ color: "#92978e", metalness: 0.7, roughness: 0.38 }),
+  maxNPCCount,
+);
+const npcVillageHoeHandles = new THREE.InstancedMesh(
+  new THREE.CylinderGeometry(0.025, 0.032, 0.88, 6),
+  new THREE.MeshStandardMaterial({ color: "#725139", roughness: 0.94 }),
+  maxNPCCount,
+);
+const npcVillageHoeBlades = new THREE.InstancedMesh(
+  new THREE.BoxGeometry(0.3, 0.12, 0.065),
+  new THREE.MeshStandardMaterial({ color: "#55534b", metalness: 0.32, roughness: 0.78 }),
+  maxNPCCount,
+);
+const npcVillageWaterBuckets = new THREE.InstancedMesh(
+  new THREE.CylinderGeometry(0.16, 0.12, 0.28, 8),
+  new THREE.MeshStandardMaterial({ color: "#64482f", roughness: 0.94 }),
+  maxNPCCount,
+);
+const npcVillageWaterBucketHandles = new THREE.InstancedMesh(
+  new THREE.TorusGeometry(0.13, 0.018, 5, 10),
+  new THREE.MeshStandardMaterial({ color: "#665d4c", metalness: 0.18, roughness: 0.8 }),
+  maxNPCCount,
+);
+const npcVillageSackAssets = createBurlapSackAssets();
+const npcVillageCarriedSacks = new THREE.InstancedMesh(
+  npcVillageSackAssets.geometry,
+  npcVillageSackAssets.material,
   maxNPCCount,
 );
 const npcTorchHandles = new THREE.InstancedMesh(
@@ -6502,11 +6813,6 @@ const soldierArmor = armorMaterials.map((material, type) => ({
     plainArmorMaterials[type],
     maxNPCCount,
   ),
-  neckGuard: new THREE.InstancedMesh(
-    new THREE.BoxGeometry(0.34, 0.14, 0.08),
-    plainArmorMaterials[type],
-    maxNPCCount,
-  ),
   shoulders: new THREE.InstancedMesh(
     new THREE.SphereGeometry(type === 0 ? 0.13 : type === 1 ? 0.16 : 0.19, 8, 6),
     material,
@@ -6582,6 +6888,7 @@ gripWrapGeometry.rotateX(Math.PI / 2);
 const soldierWeapons = [
   {
     blade: new THREE.InstancedMesh(swordBladeGeometry, weaponMaterials.steel, maxArmedNPCCount),
+    sabreBlade: createNomadSabreBlade(maxArmedNPCCount),
     fuller: new THREE.InstancedMesh(
       new THREE.BoxGeometry(0.014, 0.48, 0.032),
       weaponMaterials.fuller,
@@ -6696,12 +7003,13 @@ const soldierWeapons = [
   },
 ];
 const playerEquipmentVisuals = createPlayerEquipmentVisuals(
-  player,
+  playerUpperBody,
   playerArms,
   camera,
   scene,
   soldierWeapons[2],
   playerSword,
+  soldierWeapons[3],
 );
 window.addEventListener("pagehide", (event) => {
   if (!event.persisted) playerEquipmentVisuals.dispose();
@@ -6827,6 +7135,10 @@ const soldierSwordPartOffsets = [
   [soldierWeapons[0].gripWrap, 0, -0.03, 0],
   [soldierWeapons[0].pommel, 0, -0.155, 0],
 ];
+const nomadSabrePartOffsets = [
+  [soldierWeapons[0].sabreBlade, 0, 0.08, 0],
+  ...soldierSwordPartOffsets.slice(4),
+];
 const npcInstances = [
   npcFactionPennant.pole,
   npcFactionPennant.flag,
@@ -6841,6 +7153,11 @@ const npcInstances = [
   npcCitizenSkirts,
   npcArtisanHammerHandles,
   npcArtisanHammerHeads,
+  npcVillageHoeHandles,
+  npcVillageHoeBlades,
+  npcVillageWaterBuckets,
+  npcVillageWaterBucketHandles,
+  npcVillageCarriedSacks,
   npcEyes,
   npcPupils,
   npcNoses,
@@ -6862,7 +7179,6 @@ const npcInstances = [
     armor.helmetSlit,
     armor.cheekGuards,
     armor.noseGuard,
-    armor.neckGuard,
     armor.shoulders,
     armor.faulds,
     armor.backFaulds,
@@ -6877,6 +7193,29 @@ const npcInstances = [
   ]),
   ...soldierWeapons.flatMap((weapon) => Object.values(weapon)),
 ];
+window.addEventListener("pagehide", (event) => {
+  if (event.persisted) return;
+  const sabreBlade = soldierWeapons[0].sabreBlade;
+  scene.remove(sabreBlade);
+  sabreBlade.dispose();
+  sabreBlade.geometry.dispose();
+  sabreBlade.material.dispose();
+  for (const instances of [
+    npcVillageHoeHandles,
+    npcVillageHoeBlades,
+    npcVillageWaterBuckets,
+    npcVillageWaterBucketHandles,
+    npcVillageCarriedSacks,
+  ]) {
+    scene.remove(instances);
+    if (instances === npcVillageCarriedSacks) {
+      npcVillageSackAssets.dispose();
+    } else {
+      instances.geometry.dispose();
+      instances.material.dispose();
+    }
+  }
+});
 const soldierInstances = [
   ...soldierArmor.flatMap((armor) => [
     armor.chest,
@@ -6886,7 +7225,6 @@ const soldierInstances = [
     armor.helmetSlit,
     armor.cheekGuards,
     armor.noseGuard,
-    armor.neckGuard,
     armor.shoulders,
     armor.faulds,
     armor.backFaulds,
@@ -6917,6 +7255,11 @@ for (const instances of [
   npcCitizenSkirts,
   npcArtisanHammerHandles,
   npcArtisanHammerHeads,
+  npcVillageHoeHandles,
+  npcVillageHoeBlades,
+  npcVillageWaterBuckets,
+  npcVillageWaterBucketHandles,
+  npcVillageCarriedSacks,
 ]) {
   for (let index = totalNPCs; index < maxNPCCount; index += 1) {
     instances.setMatrixAt(index, hiddenInstanceMatrix);
@@ -7003,6 +7346,7 @@ const arrowProjectileSlots = Array.from({ length: arrowProjectileCapacity }, () 
   direction: new THREE.Vector3(),
   shooterIndex: -1,
   targetIndex: -1,
+  kind: "arrow",
   damage: 0,
   velocityX: 0,
   velocityY: 0,
@@ -7125,6 +7469,7 @@ function ensureNPCSpawnCapacity(minimumCapacity = 0, spawnRole = null) {
       direction: new THREE.Vector3(),
       shooterIndex: -1,
       targetIndex: -1,
+      kind: "arrow",
       damage: 0,
       velocityX: 0,
       velocityY: 0,
@@ -7192,6 +7537,17 @@ for (const instances of [
 const npcCrowd = [];
 const npcTypedState = createNPCTypedState(maxNPCCount);
 const npcRootTransform = new THREE.Object3D();
+let nomadHeadwearInstances = null;
+let nomadHorseInstances = null;
+const nomadMountedLegSpread = Math.sin(0.55) * 0.52;
+const nomadMountedLegDrop = Math.cos(0.55) * Math.cos(0.6) * 0.52;
+const nomadMountedLegForward = Math.cos(0.55) * Math.sin(0.6) * 0.52;
+window.addEventListener("pagehide", (event) => {
+  if (!event.persisted) {
+    nomadHeadwearInstances?.dispose();
+    nomadHorseInstances?.dispose();
+  }
+});
 const npcPartTransform = new THREE.Object3D();
 const weaponRootTransform = new THREE.Object3D();
 const npcInstanceMatrix = new THREE.Matrix4();
@@ -7357,20 +7713,6 @@ for (let index = 0; index <= crowdNPCCount; index += 1) {
       } else if (wallSide === 2) {
         x = wallEdge;
         z = safeAlong;
-      } else if (isVillageCitizen) {
-        let attempts = 0;
-        const originX = x;
-        const originZ = z;
-        while (
-          !isNPCSpawnPositionWalkable(x, z, getSurfaceHeight(x, z)) &&
-          attempts < 24
-        ) {
-          const angle = attempts / 24 * Math.PI * 2;
-          const radius = 0.35 + Math.floor(attempts / 6) * 0.45;
-          x = originX + Math.cos(angle) * radius;
-          z = originZ + Math.sin(angle) * radius;
-          attempts += 1;
-        }
       } else {
         x = -wallEdge;
         z = safeAlong;
@@ -7383,6 +7725,23 @@ for (let index = 0; index <= crowdNPCCount; index += 1) {
         x = safePosition.x;
         z = safePosition.z;
       }
+    }
+  } else if (isVillageCitizen) {
+    let attempts = 0;
+    const originX = x;
+    const originZ = z;
+    while (
+      !isNPCSpawnPositionWalkable(x, z, getSurfaceHeight(x, z)) &&
+      attempts < 24
+    ) {
+      const angle = attempts / 24 * Math.PI * 2;
+      const radius = 0.35 + Math.floor(attempts / 6) * 0.45;
+      x = originX + Math.cos(angle) * radius;
+      z = originZ + Math.sin(angle) * radius;
+      attempts += 1;
+    }
+    if (!isNPCSpawnPositionWalkable(x, z, getSurfaceHeight(x, z))) {
+      throw new Error(`Unable to find a walkable spawn inside village house for citizen ${index}.`);
     }
   } else if (!isRecruiter) {
     let attempts = 0;
@@ -7506,7 +7865,14 @@ for (let index = 0; index <= crowdNPCCount; index += 1) {
         ? 12 + random() * 6
         : 0,
     villageWanderRemaining:
-      isVillageCitizen ? 12 + random() * 12 : 0,
+      isVillageCitizen ? 48 + random() * 24 : 0,
+    villageWorkCycle: 0,
+    villageWorkType: null,
+    villageWorkPhase: null,
+    villageWorkDestinationX: 0,
+    villageWorkDestinationZ: 0,
+    villageWorkHeading: 0,
+    villageWorkDestinationHeading: 0,
     aiDecisionTimer: random() * 0.4,
     attackCooldown: 0.5 + random(),
     attackTimer: 0,
@@ -7564,6 +7930,7 @@ for (let index = 0; index <= crowdNPCCount; index += 1) {
     torchDrawTimer: 0,
     renderActive: true,
   };
+  if (isVillageCitizen) beginVillageHouseExit(npc);
   npcTypedState.attach(npc, index);
   npcCrowd.push(npc);
   const outfit = isBandit
@@ -7606,7 +7973,7 @@ for (let index = 0; index <= crowdNPCCount; index += 1) {
 
 const recruitmentOfficer = npcCrowd[crowdNPCCount];
 const recruitmentOfficerInitialState = { ...recruitmentOfficer, navPath: [] };
-const recruitmentRespawnState = { remaining: 300, inBattle: false };
+const recruitmentRespawnState = { remaining: RECRUITMENT_OFFICER_RESPAWN_SECONDS, inBattle: false };
 const playerRecruitment = createPlayerRecruitment();
 let recruitmentPromptText = `徵兵　(可徵兵數${playerRecruitment.available})`;
 const recruitmentMenu = createRecruitmentMenu({
@@ -7666,6 +8033,11 @@ function getNPCAttackDamage(npc, target = null) {
   return 1 + (npcWeaponAttackBonus[npc.weaponType] ?? 0) +
     (npc.weaponType === 1 && target?.soldierType === 2
       ? npcSpearHeavyArmorBonus
+      : 0) +
+    (npc.weaponType === 1 && target && !target.isPlayer &&
+      (target.mount?.phase === "mounted" || target.nomadMounted === true ||
+        target.isLordHorse || target.isNomadMount || target.role === "horse")
+      ? npcSpearMountedBonus
       : 0);
 }
 
@@ -7744,7 +8116,21 @@ function setSoldierWeaponPart(
 }
 
 function updateNPCInstances(index, npc, bob, walk, delta = 0) {
-  if (!npc.renderActive && !npc.debugTestBot) return false;
+  if (!npc.renderActive && !npc.debugTestBot) {
+    npcVillageHoeHandles.setMatrixAt(index, hiddenInstanceMatrix);
+    npcVillageHoeBlades.setMatrixAt(index, hiddenInstanceMatrix);
+    npcVillageWaterBuckets.setMatrixAt(index, hiddenInstanceMatrix);
+    npcVillageWaterBucketHandles.setMatrixAt(index, hiddenInstanceMatrix);
+    npcVillageCarriedSacks.setMatrixAt(index, hiddenInstanceMatrix);
+    return false;
+  }
+  const mountedNomad = Boolean(npc.nomadBandit && npc.alive && npc.mount?.phase === "mounted");
+  const mountedLancer = mountedNomad && npc.weaponType === 1;
+  const mountedArcherTarget = mountedNomad && npc.weaponType === 3 &&
+    (npc.nomadOrbitActive || npc.nomadRetreatActive)
+    ? getNPCCombatTarget(npc.targetIndex)
+    : null;
+  if (mountedNomad) walk = 0;
   const guarding = npc.alive && npc.guardTimer > 0 && npc.weaponType < 2;
   const attackMotion =
     npc.attackTimer > 0 && !(npc.role === "bandit" && npc.weaponType === 2)
@@ -7806,6 +8192,11 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         ? 0.22 + swordSweep * 0.52
         : 0.74 * (1 - swordRecovery);
   const inCombat = npc.alive && npc.aiState === "engage";
+  const mountedLancerAttackPose = mountedLancer && inCombat;
+  const mountedLancerAttackTilt =
+    mountedLancerAttackPose && npc.attackTimer > 0
+      ? attackMotion * (isPhysicallyInsideCity(npc) ? 0.4 : 0.28)
+      : 0;
   const fleeing = npc.alive && npc.aiState === "flee";
   const guardingGate = npc.alive && npc.aiState === "gate-guard";
   const soldierEating =
@@ -7825,19 +8216,37 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
       (npc.rangedDrawTimer || 0) > 0
     );
   const torchDrawProgress = THREE.MathUtils.clamp(
-    (npc.torchDrawTimer || 0) / 0.42,
+    (npc.torchDrawTimer || 0) / NPC_TORCH_DRAW_DURATION,
     0,
     1,
   );
-  const holdingTorch = !guarding && npc.alive && npc.profession !== "recruiter" && torchDrawProgress > 0.001;
+  const holdingTorch =
+    npc.alive &&
+    npc.profession !== "recruiter" &&
+    isNPCHoldingTorch(npc);
   const holdingShield =
     npc.alive &&
     (npc.role === "soldier" || npc.role === "bandit") &&
-    npc.weaponType === 0 &&
-    npc.carriesShield &&
+    hasRangedShieldGuard(npc) &&
     !holdingTorch &&
     !soldierEating &&
     !assignedGateDuty;
+  const shieldOnlySpearGuard =
+    guarding && holdingShield && npc.weaponType === 1 && npc.faction === "nomad-bandit";
+  const mountedLancerReins = mountedLancer && !guarding && !holdingShield && !holdingTorch;
+  if (npc.nomadBandit) {
+    if (mountedNomad) {
+      nomadHorseInstances.setPose(
+        index, npc.x, npc.groundY, npc.z, npc.heading, elapsed,
+        npc.moving, npc.movementState === "run", mountedLancerReins, 0,
+        mountedLancerReins,
+      );
+      npc.nomadHorseVisible = true;
+    } else if (npc.nomadHorseVisible) {
+      nomadHorseInstances.hide(index);
+      npc.nomadHorseVisible = false;
+    }
+  }
   const spearAttackProgress =
     npc.weaponType === 1 && npc.attackTimer > 0
       ? 1 - npc.attackTimer / npcAttackDuration
@@ -7870,7 +8279,8 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
     npc.weaponType === 1
       ? Math.max(inCombat ? 1 : 0, guardingGate ? 0.82 : 0, attackMotion)
       : 0;
-  const spearUsingBothHands = npc.weaponType === 1 && spearPose > 0.05;
+  const spearUsingBothHands =
+    npc.weaponType === 1 && spearPose > 0.05 && !mountedLancerAttackPose;
   const spearThrustMotion = npc.weaponType === 1 ? attackMotion : 0;
   const combatMotion =
     inCombat && !(npc.weaponType === 2 && npc.attackTimer > 0)
@@ -7901,6 +8311,22 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         : 0.21 * (1 - swordRecovery)
     : 0;
   const taskActive = npc.alive && npc.taskPhase === "act";
+  const villageFarm = taskActive &&
+    npc.aiState === "village-work" &&
+    npc.villageWorkType === "farm";
+  const villageWater = taskActive &&
+    npc.aiState === "village-work" &&
+    npc.villageWorkType === "water";
+  const villageSackCarry = npc.alive &&
+    npc.aiState === "village-work" &&
+    npc.villageWorkType === "sack" &&
+    npc.villageWorkPhase === "deliver";
+  const villageFarmStroke = villageFarm
+    ? (Math.sin(elapsed * 6 + npc.phase) + 1) * 0.5
+    : 0;
+  const villageWaterLift = villageWater
+    ? (Math.sin(elapsed * 3.2 + npc.phase) + 1) * 0.5
+    : 0;
   const artisanRepairing = npc.profession === "artisan" && npc.aiState === "repair-gate";
   const chefCooking = npc.profession === "chef" && npc.aiState === "cook";
   const campFireside =
@@ -7937,6 +8363,8 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
   const taskLean =
     taskActive && npc.aiState === "gather"
       ? -0.1
+      : villageFarm || villageWater
+        ? -0.09
       : artisanRepairing && taskActive
         ? -0.08
         : chefCooking && taskActive
@@ -7949,8 +8377,7 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
     npc.alive &&
     !npc.moving &&
     npc.attackTimer <= 0 &&
-    !assignedGateDuty &&
-    !sittingAtRecruitmentDesk;
+    !assignedGateDuty;
   const idleBreathMotion = idleBreathing
     ? Math.sin(elapsed * 2.2 + npc.phase)
     : 0;
@@ -7963,12 +8390,20 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
           ? 0.18 * swordSweep
           : 0.18 * (1 - swordRecovery)
       : 0);
+  const mountedLancerReinHandX = mountedLancerReins ? -0.23 / npc.scale : 0;
+  const mountedLancerReinHandY = mountedLancerReins
+    ? (1.95 - bob - getNomadRiderHeightOffset(npc)) / npc.scale
+    : 0;
+  const mountedLancerReinHandZ = mountedLancerReins
+    ? (-0.43 + lungeDistance) / npc.scale
+    : 0;
   npcRootTransform.position.set(
     npc.x - Math.sin(npc.heading) * lungeDistance +
       (sittingAtRecruitmentDesk ? npc.recruitmentStation.chairX - npc.x : 0) +
       (campSeat ? (npc.campX + campSeat.x - npc.x) * npc.campSeatBlend : 0),
     npc.groundY +
       bob +
+      getNomadRiderHeightOffset(npc) +
       ((sittingByFire && !campFireside) || sittingAtRecruitmentDesk ? 0.24 : 0) +
       (campSeat ? (npc.campSeatGroundY - npc.groundY + 0.04) * npc.campSeatBlend : 0) +
       (taskActive && npc.aiState === "gather" ? -0.035 : 0),
@@ -7978,16 +8413,22 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
   );
   npcRootTransform.rotation.set(
     npc.alive
-      ? attackLean - combatMotion * 0.05 + taskLean + idleBreathMotion * 0.012
+      ? attackLean - combatMotion * 0.05 + taskLean +
+        (sittingAtRecruitmentDesk ? 0 : idleBreathMotion * 0.012)
       : 0,
-    npc.heading + slashHipTurn,
+    (mountedArcherTarget?.alive
+      ? Math.atan2(-(mountedArcherTarget.x - npc.x), -(mountedArcherTarget.z - npc.z))
+      : npc.heading) + slashHipTurn,
     npc.alive ? 0 : (Math.PI / 2) * npc.fallProgress,
   );
   npcRootTransform.scale.setScalar(npc.scale);
   npcRootTransform.updateMatrix();
+  if (npc.nomadBandit) {
+    nomadHeadwearInstances.setPose(index, npcRootTransform.matrix);
+  }
 
   const showFactionPennant =
-    npc.alive && npc.weaponType >= 0 && getNPCFaction(npc) !== "bandit";
+    npc.alive && npc.weaponType >= 0 && !npc.nomadBandit && getNPCFaction(npc) !== "bandit";
   if (showFactionPennant) {
     setNPCPart(npcFactionPennant.pole, index, 0, 1.87, 0);
     const pennantWind = getNPCFactionPennantWind(elapsed, npc.phase);
@@ -8218,10 +8659,119 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         handZ,
         0.49,
       );
+    } else if (villageFarm) {
+      if (side > 0) {
+        handX = 0.22;
+        handY = 0.66 + villageFarmStroke * 0.2;
+        handZ = -0.42 - (1 - villageFarmStroke) * 0.11;
+        const hoeAngle = 0.82 + villageFarmStroke * 0.48;
+        const bladeY = handY - 0.18 - Math.cos(hoeAngle) * 0.39;
+        const bladeZ = handZ - 0.14 - Math.sin(hoeAngle) * 0.39;
+        setNPCPart(
+          npcVillageHoeHandles,
+          index,
+          handX,
+          handY - 0.18,
+          handZ - 0.14,
+          hoeAngle,
+        );
+        setNPCPart(
+          npcVillageHoeBlades,
+          index,
+          handX,
+          bladeY,
+          bladeZ,
+          Math.PI / 2,
+        );
+      } else {
+        handX = -0.18;
+        handY = 0.76;
+        handZ = -0.38;
+      }
+      setNPCPartBetween(
+        npcArms,
+        pairIndex,
+        shoulderX,
+        shoulderY,
+        0,
+        handX,
+        handY,
+        handZ,
+        0.49,
+      );
+    } else if (villageWater) {
+      if (side > 0) {
+        handX = 0.24;
+        handY = 0.64 + villageWaterLift * 0.28;
+        handZ = -0.4;
+        setNPCPart(
+          npcVillageWaterBuckets,
+          index,
+          handX,
+          handY - 0.2,
+          handZ - 0.04,
+        );
+        setNPCPart(
+          npcVillageWaterBucketHandles,
+          index,
+          handX,
+          handY - 0.035,
+          handZ - 0.04,
+          Math.PI / 2,
+        );
+      } else {
+        handX = -0.2;
+        handY = 0.78;
+        handZ = -0.42;
+      }
+      setNPCPartBetween(
+        npcArms,
+        pairIndex,
+        shoulderX,
+        shoulderY,
+        0,
+        handX,
+        handY,
+        handZ,
+        0.49,
+      );
+    } else if (villageSackCarry) {
+      handX = side * 0.2;
+      handY = 0.85 + Math.sin(elapsed * 4 + npc.phase) * 0.025;
+      handZ = -0.43;
+      setNPCPartBetween(
+        npcArms,
+        pairIndex,
+        shoulderX,
+        shoulderY,
+        0,
+        handX,
+        handY,
+        handZ,
+        0.49,
+      );
+      if (side > 0) {
+        setNPCPart(
+          npcVillageCarriedSacks,
+          index,
+          0,
+          0.9,
+          -0.49,
+          0,
+          0.6,
+          0.55,
+          0.6,
+        );
+      }
     } else if (assignedGateDuty) {
       handX = side * 0.2;
       handY = 0.98 + gatePullCycle * 0.06;
       handZ = -0.34 - gatePullCycle * 0.22;
+      setNPCPartBetween(npcArms, pairIndex, shoulderX, shoulderY, 0, handX, handY, handZ, 0.49);
+    } else if (mountedLancerReins && side < 0) {
+      handX = mountedLancerReinHandX;
+      handY = mountedLancerReinHandY;
+      handZ = mountedLancerReinHandZ;
       setNPCPartBetween(npcArms, pairIndex, shoulderX, shoulderY, 0, handX, handY, handZ, 0.49);
     } else if (holdingTorch && side < 0) {
       const torchLiftT = THREE.MathUtils.smoothstep(torchDrawProgress, 0.38, 1);
@@ -8242,12 +8792,12 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         torchLiftT,
       );
       setNPCPartBetween(npcArms, pairIndex, shoulderX, shoulderY, 0, handX, handY, handZ, 0.49);
-    } else if (guarding && npc.weaponType === 1) {
-      handX = side * SPEAR_GUARD_POSE.handOffset;
-      handY = SPEAR_GUARD_POSE.handY;
-      handZ = SPEAR_GUARD_POSE.handZ;
+    } else if (guarding && npc.weaponType === 1 && !shieldOnlySpearGuard) {
+      handX = holdingShield && side < 0 ? -0.08 : side * SPEAR_GUARD_POSE.handOffset;
+      handY = holdingShield && side < 0 ? 1.18 : SPEAR_GUARD_POSE.handY;
+      handZ = holdingShield && side < 0 ? -0.51 : SPEAR_GUARD_POSE.handZ;
       setNPCPartBetween(npcArms, pairIndex, shoulderX, shoulderY, 0, handX, handY, handZ, 0.49);
-    } else if (guarding && side > 0) {
+    } else if (guarding && side > 0 && !shieldOnlySpearGuard) {
       handX = SWORD_GUARD_POSE.handX;
       handY = SWORD_GUARD_POSE.handY;
       handZ = SWORD_GUARD_POSE.handZ;
@@ -8261,7 +8811,12 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
       handY = 1.04 - spearPose * 0.18 - spearThrustMotion * 0.12;
       handZ = -0.35 - spearPose * 0.32 - spearThrustMotion * 0.4 - combatMotion * 0.1 + spearRearOffset;
       setNPCPartBetween(npcArms, pairIndex, shoulderX, shoulderY, 0, handX, handY, handZ, 0.49);
-    } else if (npc.weaponType === 1 && side < 0 && spearPose > 0.05) {
+    } else if (
+      npc.weaponType === 1 &&
+      side < 0 &&
+      spearPose > 0.05 &&
+      !mountedLancerAttackPose
+    ) {
       handX = 0.3;
       handY = 1.02 - spearPose * 0.16 - spearThrustMotion * 0.12;
       handZ = -0.35 - spearPose * 0.72 - spearThrustMotion * 0.4 - combatMotion * 0.1 + spearRearOffset;
@@ -8362,7 +8917,21 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         Math.PI / 2,
       );
     }
-    if (sittingByFire || sittingAtRecruitmentDesk) {
+    if (mountedNomad) {
+      setNPCPartBetween(
+        npcLegs, pairIndex,
+        side * 0.12, hipY, 0,
+        side * (0.12 + nomadMountedLegSpread),
+        hipY - nomadMountedLegDrop, -nomadMountedLegForward,
+        0.52,
+      );
+      setNPCPart(
+        npcBoots, pairIndex,
+        side * (0.12 + nomadMountedLegSpread),
+        hipY - nomadMountedLegDrop - 0.04, -nomadMountedLegForward - 0.05,
+        0.6,
+      );
+    } else if (sittingByFire || sittingAtRecruitmentDesk) {
       setNPCPartBetween(
         npcLegs,
         pairIndex,
@@ -8413,6 +8982,17 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
   if (npc.profession !== "artisan") {
     npcArtisanHammerHandles.setMatrixAt(index, hiddenInstanceMatrix);
     npcArtisanHammerHeads.setMatrixAt(index, hiddenInstanceMatrix);
+  }
+  if (!villageFarm) {
+    npcVillageHoeHandles.setMatrixAt(index, hiddenInstanceMatrix);
+    npcVillageHoeBlades.setMatrixAt(index, hiddenInstanceMatrix);
+  }
+  if (!villageWater) {
+    npcVillageWaterBuckets.setMatrixAt(index, hiddenInstanceMatrix);
+    npcVillageWaterBucketHandles.setMatrixAt(index, hiddenInstanceMatrix);
+  }
+  if (!villageSackCarry) {
+    npcVillageCarriedSacks.setMatrixAt(index, hiddenInstanceMatrix);
   }
 
   if (soldierEating) {
@@ -8553,11 +9133,6 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
     setSoldierPart(armor.gorget, index, 0, 1.08, -0.015, 0, 1, 1, 0.82);
     setSoldierPart(armor.trim, index, 0, 0.61, -0.245);
     setSoldierPart(armor.backTrim, index, 0, 0.61, 0.27);
-    if (npc.soldierType === 0) {
-      armor.neckGuard.setMatrixAt(index, hiddenInstanceMatrix);
-    } else {
-      setSoldierPart(armor.neckGuard, index, 0, 1.31, 0.17, 0, 1, 1, 0.72);
-    }
     for (let sideIndex = 0; sideIndex < 2; sideIndex += 1) {
       const side = sideIndex === 0 ? -1 : 1;
       const pairIndex = index * 2 + sideIndex;
@@ -8594,6 +9169,10 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         handX = side * 0.2;
         handY = 0.98 + gatePullCycle * 0.06;
         handZ = -0.34 - gatePullCycle * 0.22;
+      } else if (mountedLancerReins && side < 0) {
+        handX = mountedLancerReinHandX;
+        handY = mountedLancerReinHandY;
+        handZ = mountedLancerReinHandZ;
       } else if (holdingTorch && side < 0) {
         const torchLiftT = THREE.MathUtils.smoothstep(torchDrawProgress, 0.38, 1);
         const torchReachT = THREE.MathUtils.smoothstep(torchDrawProgress, 0, 0.38);
@@ -8612,11 +9191,11 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
           -0.22,
           torchLiftT,
         );
-      } else if (guarding && npc.weaponType === 1) {
-        handX = side * SPEAR_GUARD_POSE.handOffset;
-        handY = SPEAR_GUARD_POSE.handY;
-        handZ = SPEAR_GUARD_POSE.handZ;
-      } else if (guarding && side > 0) {
+      } else if (guarding && npc.weaponType === 1 && !shieldOnlySpearGuard) {
+        handX = holdingShield && side < 0 ? -0.08 : side * SPEAR_GUARD_POSE.handOffset;
+        handY = holdingShield && side < 0 ? 1.18 : SPEAR_GUARD_POSE.handY;
+        handZ = holdingShield && side < 0 ? -0.51 : SPEAR_GUARD_POSE.handZ;
+      } else if (guarding && side > 0 && !shieldOnlySpearGuard) {
         handX = SWORD_GUARD_POSE.handX;
         handY = SWORD_GUARD_POSE.handY;
         handZ = SWORD_GUARD_POSE.handZ;
@@ -8627,7 +9206,12 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
       } else if (npc.weaponType === 1 && side > 0) {
         handY = 1.04 - spearPose * 0.18 - spearThrustMotion * 0.12;
         handZ = -0.35 - spearPose * 0.32 - spearThrustMotion * 0.4 - combatMotion * 0.1 + spearRearOffset;
-      } else if (npc.weaponType === 1 && side < 0 && spearPose > 0.05) {
+      } else if (
+        npc.weaponType === 1 &&
+        side < 0 &&
+        spearPose > 0.05 &&
+        !mountedLancerAttackPose
+      ) {
         handX = 0.3;
         handY = 1.02 - spearPose * 0.16 - spearThrustMotion * 0.12;
         handZ = -0.35 - spearPose * 0.72 - spearThrustMotion * 0.4 - combatMotion * 0.1 + spearRearOffset;
@@ -8688,7 +9272,16 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         (handZ * braceEnd) - 0.035,
         0.356,
       );
-      if (sittingAtRecruitmentDesk) {
+      if (mountedNomad) {
+        setNPCPartBetween(
+          armor.greaves, pairIndex,
+          side * (0.12 + nomadMountedLegSpread * 0.25),
+          0.58 - nomadMountedLegDrop * 0.25, -nomadMountedLegForward * 0.25,
+          side * (0.12 + nomadMountedLegSpread),
+          0.58 - nomadMountedLegDrop, -nomadMountedLegForward,
+          0.39,
+        );
+      } else if (sittingAtRecruitmentDesk) {
         setNPCPartBetween(
           armor.greaves, pairIndex,
           side * 0.12, 0.356, -0.168,
@@ -8884,7 +9477,7 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
     const rootY = isBandit ? 0.78 : 0.76;
     const rootZ = isBandit ? -0.015 : -0.04;
     const rootTilt = Math.PI + 0.42;
-    for (const [part, x, y, z] of soldierSwordPartOffsets) {
+    for (const [part, x, y, z] of npc.nomadBandit ? nomadSabrePartOffsets : soldierSwordPartOffsets) {
       setSoldierWeaponPart(
         part,
         weaponIndex,
@@ -8951,7 +9544,7 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
     weaponRootTransform.rotation.set(Math.PI / 2, -angle, 0);
     weaponRootTransform.scale.setScalar(1);
     weaponRootTransform.updateMatrix();
-    for (const [part, x, y, z] of soldierSwordPartOffsets) {
+    for (const [part, x, y, z] of npc.nomadBandit ? nomadSabrePartOffsets : soldierSwordPartOffsets) {
       npcPartTransform.position.set(x, y, z);
       npcPartTransform.rotation.set(0, 0, 0);
       npcPartTransform.scale.set(1, 1, 1);
@@ -9013,7 +9606,7 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
       const handY = guarding ? SWORD_GUARD_POSE.handY : swordSlashActive ? swordSlashHandY : 1 - 0.46 * Math.cos(armAngle);
       const handZ = guarding ? SWORD_GUARD_POSE.handZ : swordSlashActive ? swordSlashHandZ : -0.46 * Math.sin(armAngle);
       setSoldierWeaponPart(
-        weapon.blade,
+        npc.nomadBandit ? weapon.sabreBlade : weapon.blade,
         weaponIndex,
         swordHandX,
         handY,
@@ -9029,34 +9622,17 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         swordHandRotationZ,
         swordRotationY,
       );
-      setSoldierWeaponPart(
-        weapon.fuller,
-        weaponIndex,
-        swordHandX,
-        handY,
-        handZ,
-        swordArmAngle,
-        0,
-        0.28,
-        -0.001,
-        0,
-        1,
-        1,
-        1,
-        swordHandRotationZ,
-        swordRotationY,
-      );
-      for (const [edge, edgeSide] of [[weapon.edgeLeft, -1], [weapon.edgeRight, 1]]) {
+      if (!npc.nomadBandit) {
         setSoldierWeaponPart(
-          edge,
+          weapon.fuller,
           weaponIndex,
           swordHandX,
           handY,
           handZ,
           swordArmAngle,
-          edgeSide * 0.057,
-          0.29,
-          0.006,
+          0,
+          0.28,
+          -0.001,
           0,
           1,
           1,
@@ -9064,6 +9640,25 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
           swordHandRotationZ,
           swordRotationY,
         );
+        for (const [edge, edgeSide] of [[weapon.edgeLeft, -1], [weapon.edgeRight, 1]]) {
+          setSoldierWeaponPart(
+            edge,
+            weaponIndex,
+            swordHandX,
+            handY,
+            handZ,
+            swordArmAngle,
+            edgeSide * 0.057,
+            0.29,
+            0.006,
+            0,
+            1,
+            1,
+            1,
+            swordHandRotationZ,
+            swordRotationY,
+          );
+        }
       }
       setSoldierWeaponPart(
         weapon.guard,
@@ -9168,11 +9763,16 @@ function updateNPCInstances(index, npc, bob, walk, delta = 0) {
         swordRotationY,
       );
     } else if (npc.weaponType === 1) {
-      const armAngle = guarding ? 0 : -Math.PI / 2 * spearPose + spearThrustMotion * 0.2;
-      const handX = guarding ? -SPEAR_GUARD_POSE.handOffset : 0.3;
-      const handY = guarding ? SPEAR_GUARD_POSE.handY : 1.04 - spearPose * 0.18 - spearThrustMotion * 0.12;
-      const handZ = guarding ? SPEAR_GUARD_POSE.handZ : -0.35 - spearPose * 0.32 - spearThrustMotion * 0.4 - combatMotion * 0.1 + spearRearOffset;
-      const handRotationZ = guarding ? SPEAR_GUARD_POSE.rotationZ : 0;
+      const spearGuarding = guarding && !shieldOnlySpearGuard;
+      const armAngle = spearGuarding
+        ? 0
+        : -Math.PI / 2 * spearPose +
+          spearThrustMotion * 0.2 -
+          mountedLancerAttackTilt;
+      const handX = spearGuarding ? -SPEAR_GUARD_POSE.handOffset : 0.3;
+      const handY = spearGuarding ? SPEAR_GUARD_POSE.handY : 1.04 - spearPose * 0.18 - spearThrustMotion * 0.12;
+      const handZ = spearGuarding ? SPEAR_GUARD_POSE.handZ : -0.35 - spearPose * 0.32 - spearThrustMotion * 0.4 - combatMotion * 0.1 + spearRearOffset;
+      const handRotationZ = spearGuarding ? SPEAR_GUARD_POSE.rotationZ : 0;
       setSoldierWeaponPart(weapon.shaft, weaponIndex, handX, handY, handZ, armAngle, 0, 0.05, 0, 0, 1, 1, 1, handRotationZ);
       setSoldierWeaponPart(weapon.tip, weaponIndex, handX, handY, handZ, armAngle, 0, 1.26, 0, 0, 1, 1, 1, handRotationZ);
       setSoldierWeaponPart(weapon.collar, weaponIndex, handX, handY, handZ, armAngle, 0, 1.1, 0, 0, 1, 1, 1, handRotationZ);
@@ -9472,17 +10072,20 @@ function findReusableNPC(role) {
   return (
     npcCrowd.find(
       (npc) => npc.recycleReady && !npc.recyclePinned && !npc.debugTestBot &&
+        npc.mount?.phase !== "dead" &&
         isExpiredNPCCorpse(npc) &&
         npc.role === role &&
         !hasNPCSlotProjectiles(npc.index, arrowProjectileSlots, gateRockSlots),
     ) ||
     npcCrowd.find(
       (npc) => npc.recycleReady && !npc.recyclePinned && !npc.debugTestBot &&
+        npc.mount?.phase !== "dead" &&
         isExpiredNPCCorpse(npc) &&
         npc.role !== "civilian" &&
         !hasNPCSlotProjectiles(npc.index, arrowProjectileSlots, gateRockSlots),
     ) ||
     npcCrowd.find((npc) => npc.recycleReady && !npc.recyclePinned &&
+      npc.mount?.phase !== "dead" &&
       !npc.debugTestBot && isExpiredNPCCorpse(npc) &&
       !hasNPCSlotProjectiles(npc.index, arrowProjectileSlots, gateRockSlots)) ||
     null
@@ -9550,7 +10153,6 @@ function clearNPCArmorInstances(index) {
     for (const part of [
       armor.chest,
       armor.backplate,
-      armor.neckGuard,
       armor.faulds,
       armor.backFaulds,
       armor.gorget,
@@ -9590,6 +10192,13 @@ function hideNPCWeaponsForEating(npc) {
 
 function clearNPCVisualInstances(npc) {
   const index = npc.index;
+  if (npc.nomadBandit) {
+    nomadHeadwearInstances.hide(index);
+    if (npc.nomadHorseVisible) {
+      nomadHorseInstances.hide(index);
+      npc.nomadHorseVisible = false;
+    }
+  }
   for (const instances of [
     npcBodies,
     npcNecks,
@@ -9772,6 +10381,7 @@ function updateNPCVisibility() {
       }
     }
   }
+  nomadMountCorpses.refreshVisibility();
   updateVegetationVisibility();
 }
 
@@ -9785,6 +10395,9 @@ function updateVegetationVisibility() {
       distanceX * distanceX + distanceZ * distanceZ <=
       visibleDistance * visibleDistance;
   }
+  for (const camp of banditCamps) {
+    camp.root.visible = camp.bounds.distanceToPoint(player.position) <= distance;
+  }
   grassViewUniforms.position.value.set(
     player.position.x,
     player.position.y,
@@ -9794,6 +10407,11 @@ function updateVegetationVisibility() {
 }
 
 function spawnFactionNPC(role, x, z, options = {}) {
+  const isNomadBandit = options.nomadBandit === true;
+  if (isNomadBandit && (role !== "bandit" ||
+      (options.faction !== undefined && options.faction !== "nomad-bandit"))) {
+    throw new Error("Nomad bandit spawning requires the nomad-bandit faction and bandit role.");
+  }
   const unlimitedSpawn = Boolean(options.unlimited || thirdPersonTestMode);
   if (unlimitedSpawn || options.ensureCapacity) {
     ensureNPCSpawnCapacity(0, role);
@@ -9801,7 +10419,9 @@ function spawnFactionNPC(role, x, z, options = {}) {
   const isSoldier = role === "soldier";
   const isBandit = role === "bandit";
   const isCivilian = role === "civilian";
-  const faction = options.faction ?? (isSoldier ? "lord" : isBandit ? "bandit" : "civilian");
+  const faction = isNomadBandit
+    ? "nomad-bandit"
+    : options.faction ?? (isSoldier ? "lord" : isBandit ? "bandit" : "civilian");
   const castleAttacker = options.defender === true
     ? false
     : Boolean(options.targetCastleId) || faction !== castleOwner;
@@ -9842,10 +10462,11 @@ function spawnFactionNPC(role, x, z, options = {}) {
   const gateAttackSlot = castleAttacker
     ? findAvailableGateAttackSlot(recycledNPC, options.targetCastleId)
     : -1;
-  const weaponType = options.weaponType ?? (
+  const nomadProfile = isNomadBandit ? createNomadBanditProfile(random) : null;
+  const weaponType = nomadProfile?.weaponType ?? options.weaponType ?? (
     isCivilian ? -1 : isWallSoldier ? (random() < 0.5 ? 2 : 3) : Math.floor(random() * 4)
   );
-  const soldierType = isSoldier
+  const soldierType = nomadProfile ? nomadProfile.soldierType : isSoldier
     ? Math.floor(random() * (weaponType >= 2 ? 2 : soldierArmorDefense.length))
     : isBandit
       ? random() < 0.32 ? -1 : Math.floor(random() * 2)
@@ -9854,7 +10475,9 @@ function spawnFactionNPC(role, x, z, options = {}) {
     isSoldier ? "soldier" : isBandit ? "bandit" : "civilian",
     soldierType,
   );
-  const helmetType = isSoldier || (isBandit && soldierType >= 0) ? soldierType : -1;
+  const helmetType = nomadProfile
+    ? nomadProfile.helmetType
+    : isSoldier || (isBandit && soldierType >= 0) ? soldierType : -1;
   const outfit = isSoldier
     ? new THREE.Color().setHSL(0.28 + random() * 0.2, 0.2 + random() * 0.26, 0.3 + random() * 0.18)
     : role === "bandit"
@@ -9864,7 +10487,7 @@ function spawnFactionNPC(role, x, z, options = {}) {
         : new THREE.Color().setHSL(0.28 + random() * 0.2, 0.2 + random() * 0.26, 0.3 + random() * 0.18);
   const skin = skinTones[Math.floor(random() * skinTones.length)];
   const hair = citizenHairColors[Math.floor(random() * citizenHairColors.length)];
-  const carriesShield =
+  const carriesShield = nomadProfile ? nomadProfile.carriesShield :
     isSoldier && weaponType === 0
       ? true
       : isBandit && weaponType === 0
@@ -9872,6 +10495,18 @@ function spawnFactionNPC(role, x, z, options = {}) {
         : false;
   const npcValues = {
     index,
+    ...(nomadProfile ? {
+      nomadBandit: true,
+      mount: nomadProfile.mount,
+      mountDetached: false,
+      nomadHorseVisible: false,
+      nomadRetreatActive: false,
+      nomadRetreatRetry: 0,
+    } : {}),
+    nomadInvasionBatchId: options.nomadInvasionBatchId ?? -1,
+    nomadInvasionMode: options.nomadInvasionMode ?? null,
+    nomadInvasionGoalX: options.nomadInvasionGoalX ?? x,
+    nomadInvasionGoalZ: options.nomadInvasionGoalZ ?? z,
     x,
     z,
     testSpawnAnchor:
@@ -9906,7 +10541,14 @@ function spawnFactionNPC(role, x, z, options = {}) {
       villageCommuteEnabled: true,
       villageWorkPointIndex: options.villageWorkPointIndex ?? index % villageWorkPoints.length,
       cityWanderRemaining: 12 + random() * 6,
-      villageWanderRemaining: options.aiState === "village-wander" ? 12 + random() * 12 : 0,
+      villageWanderRemaining: options.aiState === "village-wander" ? 48 + random() * 24 : 0,
+      villageWorkCycle: 0,
+      villageWorkType: null,
+      villageWorkPhase: null,
+      villageWorkDestinationX: 0,
+      villageWorkDestinationZ: 0,
+      villageWorkHeading: 0,
+      villageWorkDestinationHeading: 0,
     } : {}),
     gender,
     soldierType,
@@ -10026,6 +10668,10 @@ function spawnFactionNPC(role, x, z, options = {}) {
   };
 
   if (recycledNPC) {
+    if (recycledNPC.nomadBandit) {
+      nomadHeadwearInstances.hide(index);
+      if (recycledNPC.nomadHorseVisible) nomadHorseInstances.hide(index);
+    }
     const generation = (recycledNPC.generation ?? 0) + 1;
     npcRetiredIndexScratch.clear();
     npcRetiredIndexScratch.add(index);
@@ -10066,6 +10712,12 @@ function spawnFactionNPC(role, x, z, options = {}) {
     }
   }
   Object.assign(npc, npcValues);
+  if (nomadProfile) {
+    if (nomadHeadwearInstances) nomadHeadwearInstances.reserve(maxNPCCount);
+    else nomadHeadwearInstances = createNomadHeadwearInstances(scene, maxNPCCount);
+    if (nomadHorseInstances) nomadHorseInstances.reserve(maxNPCCount);
+    else nomadHorseInstances = createNomadHorseInstances(scene, maxNPCCount);
+  }
   if (recycledNPC) {
     npcOffscreenWorker?.postMessage({ type: "activate-slot", index, generation: npc.generation });
     addNPCToCollisionGrid(npc);
@@ -10234,10 +10886,14 @@ function spawnTestNPC(role, options = {}) {
   const outlyingManualSpawn = getNearestAttackCastle(x, z).id !== "central";
   const targetsCastle =
     Boolean(targetCastle) &&
-    targetCastle.faction !== faction;
+    (options.nomadBandit
+      ? !areAlliedFactions(targetCastle.faction, faction)
+      : targetCastle.faction !== faction);
   const spawned = spawnFactionNPC(role, x, z, {
     unlimited: true,
     validateSpawnCapacity: outlyingManualSpawn,
+    nomadBandit: options.nomadBandit === true,
+    defender: options.nomadBandit === true && !targetsCastle,
     manualSpawnKind: outlyingManualSpawn
       ? options.expedition ? "frostwolf" : role
       : null,
@@ -10275,7 +10931,7 @@ function spawnTestNPC(role, options = {}) {
       ? `測試模式：已生成${options.armyLabel ?? (
           faction === "lord" ? "領主派" : "強盜派"
         )}${options.expedition ? "遠征軍" : "進攻方"}，目標為「${targetCastle.name}」。`
-      : `測試模式：已生成${faction === "lord" ? "領主派" : "強盜派"}守備 NPC。`,
+      : `測試模式：已生成${options.armyLabel ?? (faction === "lord" ? "領主派" : "強盜派")}守備 NPC。`,
   );
   return true;
 }
@@ -10291,7 +10947,9 @@ function getNearestAttackCastle(x, z, excludedFaction = null) {
   const candidates = [centralCastle, ...outlyingCastles].filter(
     (castle) =>
       !excludedFaction ||
-      castle.faction !== excludedFaction,
+      (excludedFaction === "nomad-bandit"
+        ? !areAlliedFactions(castle.faction, excludedFaction)
+        : castle.faction !== excludedFaction),
   );
   return candidates.sort((left, right) => {
     const leftDistance = Math.hypot(left.x - x, left.z - z);
@@ -10490,6 +11148,7 @@ const outlyingGarrisonReplenishmentTimers = new Map(
 const outlyingGateRockAssignments = new Map();
 const castleExpeditionTimers = new Map();
 const pendingCastleExpeditionBatches = new Map();
+const nomadInvasionSchedule = createNomadInvasionSchedule();
 let factionExpeditionInitializationElapsed = 0;
 let factionExpeditionUpdateElapsed = 0;
 let centralExpeditionOpenElapsed = 0;
@@ -10705,6 +11364,7 @@ function spawnFactionExpeditionUnit(faction, selectedRoute = null) {
     position.z,
     {
       faction,
+      nomadBandit: faction === "nomad-bandit",
       armyFactionLabel: getFactionArmyName(faction),
       targetCastleId: route.target.id,
       occupationGarrison: false,
@@ -10761,12 +11421,16 @@ function spawnTestFrostwolfExpedition() {
 function initializeFactionExpeditions() {
   const castles = getFactionCastles();
   for (const castle of castles) {
-    castleExpeditionTimers.set(castle.id, getNextFactionExpeditionDelay(random()));
+    castleExpeditionTimers.set(
+      castle.id,
+      FACTION_EXPEDITION_POLICY.initialDelaySeconds,
+    );
   }
 }
 
 function initializeBanditCampMembers(delta) {
   for (const camp of banditCamps) {
+    if (camp.siegeTargetCastleId) continue;
     if (camp.initialRemaining <= 0) continue;
     camp.spawnRetry = Math.max(0, camp.spawnRetry - delta);
     if (camp.spawnRetry > 0) continue;
@@ -10895,6 +11559,7 @@ function applyBanditCampOrder(npc, order) {
   npc.gateAttackSlot = order.gateAttackSlot;
   npc.campRaidVillageX = order.campRaidVillageX;
   npc.campRaidVillageZ = order.campRaidVillageZ;
+  npc.villageHuntActive = false;
   npc.villageRaidWanderStep = null;
   npc.villageRaidWanderX = null;
   npc.villageRaidWanderZ = null;
@@ -10920,33 +11585,35 @@ function applyBanditCampOrder(npc, order) {
 
 function issueBanditCampOrder(camp, npc, mode) {
   const target = camp.schedule.target;
-  const orderMode = mode === "castle-raid" ? "return" : mode;
+  const orderMode = mode;
   const villageRaid = orderMode === "village-raid";
+  const castleRaid = orderMode === "castle-raid";
   if (villageRaid && target?.kind !== "village") {
     throw new Error("Bandit camp village raid requires a village target.");
   }
   const order = {
     campOrderRevision: camp.orderRevision,
+    banditSiegeRevision: npc.banditSiegeRevision ?? 0,
     banditCampMode: orderMode,
-    targetCastleId: null,
+    targetCastleId: castleRaid ? npc.targetCastleId : null,
     factionExpedition: false,
     factionDeparted: false,
     sourceCastleId: null,
-    factionAttackReadyAt: 0,
-    combatMode: null,
-    gateAttackSlot: -1,
-    goalX: villageRaid ? target.x : camp.x,
-    goalZ: villageRaid ? target.z : camp.z,
+    factionAttackReadyAt: castleRaid ? elapsed : 0,
+    combatMode: castleRaid ? "attack-castle" : null,
+    gateAttackSlot: castleRaid ? npc.gateAttackSlot : -1,
+    goalX: castleRaid ? npc.goalX : villageRaid ? target.x : camp.x,
+    goalZ: castleRaid ? npc.goalZ : villageRaid ? target.z : camp.z,
     campRaidVillageX: villageRaid ? target.x : null,
     campRaidVillageZ: villageRaid ? target.z : null,
     expeditionSourceBypassComplete: false,
-    enteredCity: false,
+    enteredCity: castleRaid ? npc.enteredCity : false,
     occupationGarrison: false,
-    aiState: villageRaid ? "village-raid" :
+    aiState: castleRaid ? npc.aiState : villageRaid ? "village-raid" :
       orderMode === "return" ? "camp-return" : "camp-patrol",
   };
   npc.campCurrentOrder = order;
-  order.castleTarget = null;
+  order.castleTarget = castleRaid ? getOffscreenCastleTarget(npc) : null;
   if (npc.offscreenWakePending) {
     npc.campPendingOrder = order;
     npcOffscreenWorker?.postMessage({
@@ -10974,11 +11641,16 @@ function chooseBanditCampRaidTarget() {
   return { kind: "village", id: "village", x: 0, z: z / villageWorkPoints.length };
 }
 
+function initializeNearestBanditCampRaid() {
+  return;
+}
+
 function updateBanditCampSchedules(delta) {
   for (let campIndex = banditCamps.length - 1; campIndex >= 0; campIndex -= 1) {
     const camp = banditCamps[campIndex];
     let livingRaiders = 0;
     let allRaidersReturned = true;
+    let villageZoneEntered = false;
     for (let index = camp.members.length - 1; index >= 0; index -= 1) {
       const member = camp.members[index];
       const npc = npcCrowd[member.index];
@@ -10986,6 +11658,33 @@ function updateBanditCampSchedules(delta) {
         camp.members.splice(index, 1);
         continue;
       }
+      if (!camp.siegeTargetCastleId) {
+        const centralZone = banditCastleZones[0]?.id === "central"
+          ? banditCastleZones[0]
+          : null;
+        const offscreenVillageRaidAtCentralCastle =
+          !npc.renderActive &&
+          !npc.debugTestBot &&
+          npc.banditCampMode === "village-raid" &&
+          centralZone &&
+          !areAlliedFactions(getNPCFaction(npc), centralZone.faction) &&
+          isInsideBanditCastleApproach(npc.x, npc.z, centralZone);
+        const zone = offscreenVillageRaidAtCentralCastle
+          ? centralZone
+          : npc.renderActive || npc.debugTestBot
+            ? findBanditCastleApproach(
+                npc.x,
+                npc.z,
+                getNPCFaction(npc),
+                banditCastleZones,
+              )
+            : null;
+        if (zone) startBanditCastleSiege(npc, zone);
+      }
+      if (
+        camp.schedule.phase === "camp" &&
+        isWithinVillageRaidArea(npc, villageWorkPoints)
+      ) villageZoneEntered = true;
       if (!member.raiding) continue;
       livingRaiders += 1;
       if (Math.hypot(npc.x - camp.x, npc.z - camp.z) > 14) allRaidersReturned = false;
@@ -11009,11 +11708,28 @@ function updateBanditCampSchedules(delta) {
       }
       continue;
     }
+    if (camp.siegeTargetCastleId) {
+      const zone = banditCastleZones.find((entry) => entry.id === camp.siegeTargetCastleId);
+      if (zone && !areAlliedFactions("bandit", zone.faction)) continue;
+      camp.siegeTargetCastleId = null;
+      camp.schedule.phase = "return";
+      camp.schedule.target = null;
+      camp.orderRevision += 1;
+      for (const member of camp.members) {
+        member.raiding = true;
+        const npc = npcCrowd[member.index];
+        if (npc?.alive && npc.generation === member.generation) {
+          issueBanditCampOrder(camp, npc, "return");
+        }
+      }
+      continue;
+    }
     const events = advanceBanditCampSchedule(camp.schedule, delta, {
       livingMembers: camp.members.length,
       initialMembersSpawned: camp.initialRemaining <= 0,
       livingRaiders,
       allRaidersReturned,
+      villageZoneEntered,
     }, random, chooseBanditCampRaidTarget);
     if ((events & BANDIT_CAMP_EVENT.REINFORCEMENT_DUE) &&
         camp.members.length + camp.initialRemaining < camp.schedule.desiredMembers) {
@@ -11033,6 +11749,434 @@ function updateBanditCampSchedules(delta) {
       if (mode === "camp") member.raiding = false;
     }
   }
+}
+
+function isNomadInvasionOutsideCentralWalls(x, z) {
+  const clearance = wallEdge + wallThickness / 2 + npcCollisionRadius * 1.08;
+  return Math.abs(x) > clearance || Math.abs(z) > clearance;
+}
+
+function isNomadInvasionLocationClearOfSettlements(x, z, castleRadius, villageRadius) {
+  if (!isNomadInvasionOutsideCentralWalls(x, z)) return false;
+  if (Math.hypot(x, z) < castleRadius) return false;
+  for (const castle of outlyingCastles) {
+    if (Math.hypot(x - castle.x, z - castle.z) < castleRadius) return false;
+  }
+  for (const point of villageWorkPoints) {
+    if (Math.hypot(x - point.x, z - point.z) < villageRadius) return false;
+  }
+  return true;
+}
+
+function canSpawnNomadInvasionMember(x, z, groundY) {
+  return isNomadInvasionLocationClearOfSettlements(x, z, 17, 18) &&
+    isNPCSpawnPositionWalkable(x, z, groundY, false, false);
+}
+
+function canUseNomadInvasionDestination(x, z, groundY, origin) {
+  return isNomadInvasionLocationClearOfSettlements(x, z, 25, 20) &&
+    isOutsideBanditCastleApproaches(x, z, banditCastleZones, 5.5) &&
+    Math.hypot(x - origin.x, z - origin.z) >= 45 &&
+    isNPCSpawnPositionWalkable(x, z, groundY, false, true);
+}
+
+function findNomadInvasionDestination(origin) {
+  const limit = playerLimit * 0.82;
+  for (let attempt = 0; attempt < 600; attempt += 1) {
+    const x = (random() * 2 - 1) * limit;
+    const z = (random() * 2 - 1) * limit;
+    const groundY = getTerrainHeight(x, z);
+    if (!canUseNomadInvasionDestination(x, z, groundY, origin)) continue;
+    return { x, z };
+  }
+  throw new Error("Unable to find a walkable nomad invasion destination.");
+}
+
+function getNomadInvasionFormationGoal(destination, position, memberCount) {
+  const radius = Math.min(5.5, 2 + memberCount * 0.24);
+  const angle = (position / memberCount) * Math.PI * 2;
+  for (let probe = 0; probe < 8; probe += 1) {
+    const candidateAngle = angle + (probe * Math.PI) / 4;
+    const x = destination.x + Math.cos(candidateAngle) * radius;
+    const z = destination.z + Math.sin(candidateAngle) * radius;
+    if (
+      Math.abs(x) <= playerLimit &&
+      Math.abs(z) <= playerLimit &&
+      isOutsideBanditCastleApproaches(x, z, banditCastleZones) &&
+      isNPCSpawnPositionWalkable(x, z, getTerrainHeight(x, z), false, true)
+    ) return { x, z };
+  }
+  return destination;
+}
+
+function setNomadInvasionMemberOrder(npc, mode, goalX, goalZ) {
+  const changed =
+    npc.nomadInvasionMode !== mode ||
+    npc.nomadInvasionGoalX !== goalX ||
+    npc.nomadInvasionGoalZ !== goalZ;
+  npc.nomadInvasionMode = mode;
+  npc.nomadInvasionGoalX = goalX;
+  npc.nomadInvasionGoalZ = goalZ;
+  npc.campRaidVillageX = mode === "raid" ? 0 : null;
+  npc.campRaidVillageZ = mode === "raid"
+    ? villageWorkPoints.reduce((total, point) => total + point.z, 0) /
+      villageWorkPoints.length
+    : null;
+  if (!changed) return;
+
+  const aiState = mode === "raid"
+    ? "village-raid"
+    : mode === "wait"
+      ? "nomad-invasion-wait"
+      : "nomad-invasion-travel";
+  if (npc.targetIndex < 0 && npc.attackTargetIndex < 0) {
+    npc.aiState = aiState;
+  }
+  npc.goalX = goalX;
+  npc.goalZ = goalZ;
+  npc.movementTargetX = goalX;
+  npc.movementTargetZ = goalZ;
+  npc.villageHuntActive = false;
+  npc.villageRaidWanderStep = null;
+  npc.villageRaidWanderX = null;
+  npc.villageRaidWanderZ = null;
+  invalidateNPCPathRequest(npc, goalX, goalZ);
+  npc.navPath.length = 0;
+  npc.navBlockedTimer = 0;
+  npc.stuckDetour = null;
+  npc.centralPostCombatPending = false;
+  npc.centralPostCombatOrder = false;
+  npc.centralPostCombatSiege = false;
+  if (npc.targetIndex < 0 && npc.attackTargetIndex < 0) {
+    npc.moving = mode !== "wait";
+    npc.movementState = mode === "wait" ? "idle" : getNPCMovementState(npc);
+  }
+}
+
+function getLivingNomadInvasionMembers(batch) {
+  const members = [];
+  for (const member of batch.members) {
+    const npc = npcCrowd[member.index];
+    if (
+      npc?.alive &&
+      npc.generation === member.generation &&
+      npc.nomadInvasionBatchId === batch.id &&
+      !npc.occupationGarrison &&
+      !npc.homeCastleId
+    ) members.push(npc);
+  }
+  return members;
+}
+
+function assignBanditCastleSiege(npc, zone) {
+  npc.banditSiegeRevision = (npc.banditSiegeRevision ?? 0) + 1;
+  if (Number.isInteger(npc.banditCampId) || Number.isInteger(npc.nomadInvasionBatchId)) {
+    npc.factionExpedition = false;
+    npc.factionDeparted = false;
+  }
+  npc.sourceCastleId = null;
+  npc.factionAttackReadyAt = elapsed;
+  npc.expeditionSourceBypassComplete = true;
+  if (zone.id === "central") {
+    assignPostCombatCentralSiege(npc, true);
+  } else {
+    const castle = outlyingCastlesById.get(zone.id);
+    if (!castle) throw new Error(`Unknown bandit siege target: ${zone.id}`);
+    npc.targetCastleId = zone.id;
+    npc.homeCastleId = null;
+    npc.occupationGarrison = false;
+    npc.defender = false;
+    npc.enteredCity = isPhysicallyInsideOutlyingCastle(castle, npc);
+    npc.gateAttackSlot = findAvailableGateAttackSlot(npc, zone.id);
+    npc.combatMode = "attack-castle";
+    npc.combatActive = false;
+    npc.targetIndex = -1;
+    npc.attackTargetIndex = -1;
+    npc.retaliationTargetIndex = -1;
+    npc.retaliationTimer = 0;
+    npc.aiState = npc.enteredCity ? "assault" : "approach";
+    invalidateNPCPathRequest(npc, npc.x, npc.z);
+    npc.navPath.length = 0;
+    npc.navRetryTimer = 0;
+    npc.centralPostCombatPending = false;
+    npc.centralPostCombatOrder = false;
+    npc.centralPostCombatSiege = false;
+  }
+  npc.actionTargetIndex = -1;
+  npc.attackTimer = 0;
+  npc.attackResolved = true;
+  npc.stuckDetour = null;
+  const target = getOffscreenCastleTarget(npc);
+  if (!target) throw new Error(`Missing bandit siege destination: ${zone.id}`);
+  npc.goalX = target.x;
+  npc.goalZ = target.z;
+  npc.movementTargetX = target.x;
+  npc.movementTargetZ = target.z;
+}
+
+function startNomadCastleSiege(batch, members, zone) {
+  if (batch.pending || batch.phase === "central-siege" || batch.phase === "castle-siege") return false;
+  if (areAlliedFactions(getNPCFaction(members[0]), zone.faction)) return false;
+  batch.phase = zone.id === "central" ? "central-siege" : "castle-siege";
+  batch.siegeTargetCastleId = zone.id;
+  batch.remaining = 0;
+  for (const npc of members) {
+    npc.nomadInvasionMode = batch.phase;
+    npc.villageRaidWanderStep = null;
+    npc.villageRaidWanderX = null;
+    npc.villageRaidWanderZ = null;
+    assignBanditCastleSiege(npc, zone);
+  }
+  npcOffscreenSyncElapsed = 0.5;
+  return true;
+}
+
+function startBanditCastleSiege(npc, zone) {
+  if (!npc?.alive || npc.role !== "bandit" || npc.occupationGarrison ||
+      npc.homeCastleId || npc.playerRecruited ||
+      areAlliedFactions(getNPCFaction(npc), zone.faction)) return false;
+  if (Number.isInteger(npc.nomadInvasionBatchId)) {
+    const batch = nomadInvasionSchedule.batches.find((entry) => entry.id === npc.nomadInvasionBatchId);
+    if (!batch) return false;
+    const members = getLivingNomadInvasionMembers(batch);
+    return members.length > 0 && startNomadCastleSiege(batch, members, zone);
+  }
+  if (Number.isInteger(npc.banditCampId)) {
+    const camp = banditCamps.find((entry) => entry.id === npc.banditCampId);
+    if (!camp || camp.siegeTargetCastleId) return false;
+    camp.siegeTargetCastleId = zone.id;
+    camp.schedule.target = null;
+    camp.orderRevision += 1;
+    for (const member of camp.members) {
+      const bandit = npcCrowd[member.index];
+      if (!bandit?.alive || bandit.generation !== member.generation ||
+          bandit.banditCampId !== camp.id) continue;
+      member.raiding = true;
+      assignBanditCastleSiege(bandit, zone);
+      issueBanditCampOrder(camp, bandit, "castle-raid");
+    }
+    npcOffscreenSyncElapsed = 0.5;
+    return true;
+  }
+  if (npc.targetCastleId) return false;
+  assignBanditCastleSiege(npc, zone);
+  npcOffscreenSyncElapsed = 0.5;
+  return true;
+}
+
+function tryStartNomadCentralSiege(batch, members) {
+  if (batch.phase === "central-siege" || batch.phase === "castle-siege") return true;
+  for (const npc of members) {
+    if (!npc.renderActive && !npc.debugTestBot) {
+      const centralZone = banditCastleZones[0]?.id === "central"
+        ? banditCastleZones[0]
+        : null;
+      if (
+        npc.nomadInvasionMode === "raid" &&
+        centralZone &&
+        !areAlliedFactions(getNPCFaction(npc), centralZone.faction) &&
+        isInsideBanditCastleApproach(npc.x, npc.z, centralZone)
+      ) return startNomadCastleSiege(batch, members, centralZone);
+      continue;
+    }
+    const zone = findBanditCastleApproach(npc.x, npc.z, getNPCFaction(npc), banditCastleZones);
+    if (zone) return startNomadCastleSiege(batch, members, zone);
+  }
+  return false;
+}
+
+function spawnNomadInvasionBatch(id, requestedCount) {
+  return {
+    id,
+    members: [],
+    phase: "spawning",
+    remaining: 0,
+    pending: true,
+    search: createNomadInvasionSpawnSearch({
+      count: requestedCount,
+      playerLimit,
+      random,
+      getTerrainHeight,
+      canSpawn: canSpawnNomadInvasionMember,
+      canTravel: canUseNomadInvasionDestination,
+    }),
+    positions: null,
+    spawnIndex: 0,
+    destination: null,
+  };
+}
+
+function processNomadInvasionSpawns() {
+  for (let batchIndex = 0; batchIndex < nomadInvasionSchedule.batches.length; batchIndex += 1) {
+    const batch = nomadInvasionSchedule.batches[batchIndex];
+    if (!batch.pending) continue;
+    if (batch.search) {
+      const state = batch.search.advance(24);
+      if (state === "failed") {
+        console.warn(batch.search.failure);
+        nomadInvasionSchedule.batches.splice(batchIndex, 1);
+        nomadInvasionSchedule.nextSpawnIn = 30;
+      } else if (state === "done") {
+        batch.positions = batch.search.positions;
+        batch.destination = batch.search.destination;
+        batch.search = null;
+        ensureNPCSpawnCapacity(npcCrowd.length + batch.positions.length, "bandit");
+      }
+      return;
+    }
+
+    const position = batch.positions[batch.spawnIndex];
+    ensureNPCSpawnCapacity(0, "bandit");
+    const formationGoal = getNomadInvasionFormationGoal(
+      batch.destination,
+      batch.members.length,
+      batch.positions.length,
+    );
+    const npc = spawnFactionNPC("bandit", position.x, position.z, {
+      faction: "nomad-bandit",
+      nomadBandit: true,
+      defender: true,
+      enteredCity: false,
+      occupationGarrison: false,
+      targetCastleId: null,
+      nomadInvasionBatchId: batch.id,
+      nomadInvasionMode: "travel",
+      nomadInvasionGoalX: formationGoal.x,
+      nomadInvasionGoalZ: formationGoal.z,
+      groundY: position.groundY,
+      aiState: "nomad-invasion-travel",
+      goalX: formationGoal.x,
+      goalZ: formationGoal.z,
+      testSpawnExterior: true,
+      renderActive: false,
+      lightweightSpawn: true,
+    });
+    if (!npc) {
+      console.error("A nomad invasion member could not be spawned.", {
+        batchId: batch.id,
+        spawnedMembers: batch.members.length,
+      });
+      batch.spawnIndex = batch.positions.length;
+    } else {
+      npc.nomadInvasionBatchId = batch.id;
+      npc.nomadInvasionMode = "travel";
+      npc.nomadInvasionGoalX = formationGoal.x;
+      npc.nomadInvasionGoalZ = formationGoal.z;
+      npc.enteredCity = false;
+      npc.anchorX = position.x;
+      npc.anchorZ = position.z;
+      batch.members.push({ index: npc.index, generation: npc.generation });
+      registerOffscreenNPCSimulation(npc);
+      batch.spawnIndex += 1;
+    }
+    if (batch.spawnIndex >= batch.positions.length) {
+      batch.positions = null;
+      batch.pending = false;
+      batch.phase = NOMAD_INVASION_POLICY.initialVillageRaid && batch.id === 1
+        ? "raid"
+        : "travel";
+      if (batch.members.length === 0) {
+        nomadInvasionSchedule.batches.splice(batchIndex, 1);
+        nomadInvasionSchedule.nextSpawnIn = 30;
+      } else {
+        if (batch.members.length < 6) {
+          console.error("Nomad invasion batch spawned fewer than six members.", {
+            batchId: batch.id,
+            spawnedMembers: batch.members.length,
+          });
+        }
+        showToast("邊境馬蹄震耳撻伐，游牧盜匪已出現，請注意你的村莊");
+      }
+    }
+    return;
+  }
+}
+
+function updateNomadInvasionBatch(batch, delta) {
+  if (batch.pending) return;
+  const members = getLivingNomadInvasionMembers(batch);
+  if (members.length === 0) return;
+  if (batch.phase === "central-siege" || batch.phase === "castle-siege") {
+    const zone = banditCastleZones.find((entry) => entry.id === batch.siegeTargetCastleId);
+    if (zone && !areAlliedFactions(getNPCFaction(members[0]), zone.faction)) return;
+    batch.phase = "travel";
+    batch.siegeTargetCastleId = null;
+    batch.destination = findNomadInvasionDestination(batch.destination);
+    for (const npc of members) {
+      npc.targetCastleId = null;
+      npc.factionExpedition = false;
+      npc.factionDeparted = false;
+      npc.centralPostCombatOrder = false;
+      npc.combatMode = null;
+      npc.nomadInvasionMode = "travel";
+    }
+  }
+  if (tryStartNomadCentralSiege(batch, members)) return;
+  if (
+    batch.phase === "travel" &&
+    !isOutsideBanditCastleApproaches(batch.destination.x, batch.destination.z, banditCastleZones, 5.5)
+  ) {
+    batch.destination = findNomadInvasionDestination(batch.destination);
+  }
+  const enteredVillageRaidArea = batch.phase !== "raid" &&
+    members.some((npc) => isWithinVillageRaidArea(npc, villageWorkPoints));
+  const transition = advanceNomadInvasionBatch(
+    batch,
+    delta,
+    random,
+    batch.phase === "travel" && members.every((npc) =>
+      Math.hypot(
+        npc.x - batch.destination.x,
+        npc.z - batch.destination.z,
+      ) <= 5
+    ),
+    enteredVillageRaidArea,
+  );
+  if (transition === "travel") {
+    batch.destination = findNomadInvasionDestination(batch.destination);
+  }
+  const activeMembers = getLivingNomadInvasionMembers(batch);
+  const villageZ = villageWorkPoints.reduce(
+    (total, point) => total + point.z,
+    0,
+  ) / villageWorkPoints.length;
+  for (let index = 0; index < activeMembers.length; index += 1) {
+    const npc = activeMembers[index];
+    if (batch.phase === "travel") {
+      const goal = getNomadInvasionFormationGoal(
+        batch.destination,
+        index,
+        activeMembers.length,
+      );
+      setNomadInvasionMemberOrder(npc, "travel", goal.x, goal.z);
+    } else if (batch.phase === "wait") {
+      const goalX = npc.nomadInvasionMode === "wait"
+        ? npc.nomadInvasionGoalX
+        : npc.x;
+      const goalZ = npc.nomadInvasionMode === "wait"
+        ? npc.nomadInvasionGoalZ
+        : npc.z;
+      setNomadInvasionMemberOrder(npc, "wait", goalX, goalZ);
+    } else if (batch.phase === "raid") {
+      setNomadInvasionMemberOrder(npc, "raid", 0, villageZ);
+    }
+  }
+}
+
+function updateNomadInvasions(delta) {
+  advanceNomadInvasionSchedule(nomadInvasionSchedule, delta, {
+    random,
+    isBatchWiped: (batch) => !batch.pending && getLivingNomadInvasionMembers(batch).length === 0,
+    spawnBatch: spawnNomadInvasionBatch,
+  });
+  for (const batch of nomadInvasionSchedule.batches) {
+    updateNomadInvasionBatch(batch, delta);
+  }
+  villageRaidActive =
+    nomadInvasionSchedule.batches.some((batch) => batch.phase === "raid") ||
+    banditCamps.some((camp) =>
+      camp.schedule.phase === "raid" && camp.schedule.target?.kind === "village"
+    );
 }
 
 function processFactionExpeditionInitialization(delta) {
@@ -11638,7 +12782,7 @@ let thirdPersonView = false;
 let playerEnemyMode = false;
 let playerTestVulnerable = false;
 let thirdPersonTestMode =
-  new URLSearchParams(window.location.search).get("testmode") === "1";
+  (new URLSearchParams(window.location.search).get("testmode") ?? "0") === "1";
 document.body.classList.toggle("test-mode", thirdPersonTestMode);
 function advancePlayerEnemyTestMode() {
   if (!playerEnemyMode) {
@@ -11675,6 +12819,8 @@ let godMapProjectionDirty = false;
 let playerFacingAngle = 0;
 let orbitingThirdPerson = false;
 let pointerLockPending = false;
+let pointerLockResumeAfter = 0;
+let pointerLockResumeTimer = 0;
 let hasPointerLock = false;
 let mouseLookFallback = false;
 let suppressPointerUnlockPause = false;
@@ -11707,6 +12853,7 @@ const currentFrameSpikeMetrics = {
 let previousFrameStartedAt = performance.now();
 let towerLadderClimb = null;
 let towerLadderAutoCooldown = 0;
+let mountedHorseHeading = 0;
 
 const forward = new THREE.Vector3();
 const right = new THREE.Vector3();
@@ -11767,7 +12914,7 @@ function chooseNPCThought(npc) {
     if (npc.aiState === "gate-guard") return "守住城門，注意北側動靜。";
     if (npc.aiState === "wall-patrol") return "沿城牆巡視，留意遠方敵情。";
     if (npc.aiState === "city-patrol") return "依隊形巡邏城內，沿途注意可疑動靜。";
-    if (npc.aiState === "solo-patrol") return "吃飽後開始城內單人巡邏。";
+    if (npc.aiState === "solo-patrol") return "在城內單人巡邏，留意周圍動靜。";
     if (npc.aiState === "approach" || npc.aiState === "assault") {
       return "保持警戒，準備支援其他守軍。";
     }
@@ -11796,6 +12943,15 @@ function chooseNPCThought(npc) {
   if (npc.aiState === "socialize") return "和其他旅人交換城塞外的消息。";
   if (npc.aiState === "fireside") return "坐在營火旁取暖，慢慢吃完手中的熱食。";
   if (npc.aiState === "travel-village") return "前往村莊閒逛，沿北門道路出發。";
+  if (npc.aiState === "village-work") {
+    return getCitizenVillageWorkThought(
+      npc.villageWorkType,
+      npc.villageWorkType === "sack" &&
+        npc.villageWorkPhase === "deliver"
+        ? "deliver"
+        : npc.taskPhase,
+    );
+  }
   if (npc.aiState === "village-wander") return "在村莊道路與屋旁四處走走。";
   if (npc.aiState === "travel-castle") return "村莊的事情做完了，現在返回城塞。";
   if (npc.aiState === "gate-closed-return") return "城門關著，先回村莊等候。";
@@ -11830,6 +12986,9 @@ function rebuildNPCCollisionGrid() {
   for (const npc of npcCrowd) {
     if (npc.alive) addNPCToCollisionGrid(npc);
   }
+  nomadMountCorpses.forEach((mount) => {
+    if (mount.alive) addNPCToCollisionGrid(mount);
+  });
 }
 
 function refreshCombatantCaches() {
@@ -11853,7 +13012,7 @@ function refreshCombatantCaches() {
     opposingCombatantsByFaction.set(
       faction,
       [...combatantsByFaction.entries()]
-        .filter(([candidateFaction]) => candidateFaction !== faction)
+        .filter(([candidateFaction]) => !areAlliedFactions(candidateFaction, faction))
         .flatMap(([, candidates]) => candidates),
     );
   }
@@ -11863,7 +13022,9 @@ function refreshCombatantCaches() {
 }
 
 function forEachNearbyNPC(x, z, radius, callback) {
-  npcCollisionGrid.forEachNearby(x, z, radius, callback);
+  npcCollisionGrid.forEachNearby(x, z, radius, (candidate) => {
+    if (!candidate.isNomadMount) callback(candidate);
+  });
 }
 
 function updateNPCCollisionGridPosition(npc, previousX, previousZ) {
@@ -11886,6 +13047,29 @@ let npcNavigationRequestId = 0;
 let npcNavigationPendingCount = 0;
 let npcPathWorker = null;
 let npcOffscreenWorker = null;
+const nomadMountPathRequests = new Map();
+const nomadMountCorpses = createNomadMountCorpses({
+  getWorker: () => npcOffscreenWorker,
+  isVisible: (x, z, y) => isPositionWithinNPCViewDistance(x, z, y + 1),
+  draw: (mount, time, moving, fast, corpse) => nomadHorseInstances.setPose(
+    mount.index, mount.x, mount.groundY, mount.z, mount.heading, time,
+    moving, fast, false, corpse ? mount.state.fallProgress : 0,
+  ),
+  hide: (index) => nomadHorseInstances.hide(index),
+  moveVisible: updateNomadMountEscape,
+  createNavigation: (rider, goalX, goalZ) =>
+    createNPCNavigationJob(rider, goalX, goalZ, true),
+  onRetire: (mount) => {
+    npcCollisionGrid.remove(mount, mount.x, mount.z);
+    if (nomadMountPathRequests.has(mount.navPathRequestId)) {
+      nomadMountPathRequests.set(mount.navPathRequestId, null);
+      mount.navPathPending = false;
+      mount.navPathRequestId = -1;
+    }
+  },
+  reserveInstances: (mountCount) =>
+    nomadHorseInstances?.reserve(npcCrowd.length + mountCount),
+});
 const pendingGuardHits = new Map();
 let nextGuardHitId = 0;
 let npcBrainFrame = 0;
@@ -11948,10 +13132,18 @@ function createNPCOffscreenWorkerPool() {
       typeListeners.push(listener);
       listeners.set(type, typeListeners);
     },
+    replaceStaticObstacles(boxes) {
+      for (const worker of workers) sendStaticObstacles(worker, boxes);
+    },
     postMessage(message, transfer = []) {
       if (message.type === "sleep" || message.type === "ranged-shot-accepted" ||
           message.type === "guard-attempt" ||
-          message.type === "citizen-refuge") {
+          message.type === "citizen-refuge" ||
+          message.type === "bandit-camp-order" ||
+          message.type === "nomad-mount-sleep" ||
+          message.type === "nomad-mount-sync" ||
+          message.type === "nomad-mount-wake" ||
+          message.type === "nomad-mount-retire") {
         workers[Math.abs(message.index) % workers.length].postMessage(
           message,
           transfer,
@@ -12164,6 +13356,31 @@ if (typeof Worker !== "undefined") {
   ]);
   npcPathWorker.addEventListener("message", (event) => {
     const { requestId, path, error } = event.data;
+    const mount = nomadMountPathRequests.get(requestId);
+    if (nomadMountPathRequests.has(requestId)) {
+      nomadMountPathRequests.delete(requestId);
+      npcNavigationPendingCount = Math.max(0, npcNavigationPendingCount - 1);
+      if (!mount) return;
+      mount.navPathPending = false;
+      mount.navPathRequestId = -1;
+      if (error) console.error("Nomad mount path request failed.", { requestId, error });
+      const targetX = Number.isFinite(mount.recoveryTargetX)
+        ? mount.recoveryTargetX
+        : mount.goalX;
+      const targetZ = Number.isFinite(mount.recoveryTargetZ)
+        ? mount.recoveryTargetZ
+        : mount.goalZ;
+      if (
+        mount.owner === "main" &&
+        mount.state.phase === "fleeing" &&
+        targetX === mount.pendingNavTargetX &&
+        targetZ === mount.pendingNavTargetZ
+      ) {
+        mount.navPath = Array.isArray(path) ? path : [];
+        if (mount.navPath.length === 0) mount.navRetryTimer = 0.45;
+      }
+      return;
+    }
     const npc = npcCrowd.find(
       (candidate) => candidate.navPathRequestId === requestId,
     );
@@ -12179,15 +13396,37 @@ if (typeof Worker !== "undefined") {
     npc.navPathRequestedAt = null;
     npc.navPathPending = false;
     npc.navPathRequestId = -1;
+    const pathStartDrift =
+      Number.isFinite(npc.pendingNavStartX) &&
+      Number.isFinite(npc.pendingNavStartZ)
+        ? Math.hypot(
+            npc.x - npc.pendingNavStartX,
+            npc.z - npc.pendingNavStartZ,
+          )
+        : 0;
+    npc.pendingNavStartX = null;
+    npc.pendingNavStartZ = null;
     if (
       npc.navTargetX !== npc.pendingNavTargetX ||
       npc.navTargetZ !== npc.pendingNavTargetZ
     ) return;
+    if (pathStartDrift >= 0.3) {
+      npc.navPath.length = 0;
+      npc.navRetryTimer = 0;
+      return;
+    }
     npc.navPath = Array.isArray(path) ? path : [];
   });
   npcPathWorker.addEventListener("error", (error) => {
     console.error("NPC path worker failed.", error);
     npcPathWorker = null;
+    for (const mount of nomadMountPathRequests.values()) {
+      if (!mount) continue;
+      mount.navPathPending = false;
+      mount.navPathRequestId = -1;
+      mount.navRetryTimer = 0;
+    }
+    nomadMountPathRequests.clear();
     for (const npc of npcCrowd) {
       npc.navPathPending = false;
       npc.navPathRequestId = -1;
@@ -12195,7 +13434,32 @@ if (typeof Worker !== "undefined") {
     npcNavigationPendingCount = 0;
   });
   npcOffscreenWorker = createNPCOffscreenWorkerPool();
+  function copyOffscreenNPCPath(path, pathBuffer) {
+    if (pathBuffer instanceof ArrayBuffer) {
+      const coordinates = new Float64Array(pathBuffer);
+      const points = new Array(coordinates.length / 2);
+      for (let index = 0; index < points.length; index += 1) {
+        points[index] = {
+          x: coordinates[index * 2],
+          z: coordinates[index * 2 + 1],
+        };
+      }
+      return points;
+    }
+    return Array.isArray(path)
+      ? path.map((point) => ({ x: point.x, z: point.z }))
+      : [];
+  }
+
   npcOffscreenWorker.addEventListener("message", (event) => {
+    if (event.data?.type === "nomad-mount-updates") {
+      nomadMountCorpses.handleUpdates(event.data.updates);
+      return;
+    }
+    if (event.data?.type === "nomad-mount-wake-snapshot") {
+      nomadMountCorpses.handleWake(event.data);
+      return;
+    }
     if (event.data?.type === "debug-report") {
       npcOffscreenWorkerDebugReport = event.data.report ?? null;
       return;
@@ -12246,7 +13510,7 @@ if (typeof Worker !== "undefined") {
       const previousTargetCastleId = npc.targetCastleId;
       const previousX = npc.x;
       const previousZ = npc.z;
-      applyNPCOffscreenState(npc, update.state);
+      const staleNomadOrder = applyNPCOffscreenState(npc, update.state);
       if (gameOver) return;
       if (npc.campPendingOrder && npc.alive) {
         applyBanditCampOrder(npc, npc.campPendingOrder);
@@ -12271,9 +13535,11 @@ if (typeof Worker !== "undefined") {
         npc.targetCastleId === previousTargetCastleId
       ) npc.enteredCity = true;
       const handoffCombatTargetIndex =
-        update.state.combatTarget?.index ??
-        update.state.actionTargetIndex ??
-        update.state.targetIndex;
+        staleNomadOrder && npc.targetCastleId
+          ? -1
+          : update.state.combatTarget?.index ??
+            update.state.actionTargetIndex ??
+            update.state.targetIndex;
       const handoffCombatTarget =
         handoffCombatTargetIndex >= 0
           ? getNPCCombatTarget(handoffCombatTargetIndex)
@@ -12286,7 +13552,7 @@ if (typeof Worker !== "undefined") {
         npc.factionExpedition &&
         npc.factionDeparted &&
         !hasHandoffCombatTarget &&
-        getNPCFaction(npc) !== castleOwner
+        !areAlliedFactions(getNPCFaction(npc), castleOwner)
       ) {
         retargetExpeditionCrossingCentral(npc);
         const centralSiegeTarget = getOffscreenCastleTarget(npc);
@@ -12358,11 +13624,16 @@ if (typeof Worker !== "undefined") {
       npc.groundY = update.groundY;
       npc.heading = update.heading;
       npc.moving = update.moving;
-      npc.goalX = update.goalX;
-      npc.goalZ = update.goalZ;
-      npc.navPath = Array.isArray(update.path)
-        ? update.path.map((point) => ({ x: point.x, z: point.z }))
-        : [];
+      if (staleNomadOrder) {
+        npc.navPath.length = 0;
+        npc.navPathPending = false;
+        npc.navPathRequestId = -1;
+        npc.navRetryTimer = 0;
+      } else {
+        npc.goalX = update.goalX;
+        npc.goalZ = update.goalZ;
+        npc.navPath = copyOffscreenNPCPath(update.path, update.pathBuffer);
+      }
       if (isGroundPatrol(npc) && isOutdoorPatrolPosition(npc, npc.goalX, npc.goalZ)) {
         npc.navTargetX = npc.goalX;
         npc.navTargetZ = npc.goalZ;
@@ -12420,10 +13691,13 @@ if (typeof Worker !== "undefined") {
         npc.navPathRequestId = -1;
         npc.navRetryTimer = 0;
       }
-      npc.movementTargetX = update.movementTargetX;
-      npc.movementTargetZ = update.movementTargetZ;
+      if (!staleNomadOrder) {
+        npc.movementTargetX = update.movementTargetX;
+        npc.movementTargetZ = update.movementTargetZ;
+      }
       updateCentralExpeditionGuardPose(npc);
       if (
+        !(staleNomadOrder && npc.targetCastleId) &&
         !(npc.guardTimer > 0) &&
         update.pendingAction?.targetIndex >= 0 &&
         getNPCCombatTarget(update.pendingAction.targetIndex)?.alive
@@ -12509,7 +13783,7 @@ if (typeof Worker !== "undefined") {
       const staleCampOrder = npc.campCurrentOrder && npc.alive &&
         (update.state?.campOrderRevision ?? 0) < npc.campCurrentOrder.campOrderRevision
         ? npc.campCurrentOrder : null;
-      applyNPCOffscreenState(npc, update.state);
+      const staleNomadOrder = applyNPCOffscreenState(npc, update.state);
       if (gameOver) return;
       if (staleCampOrder) applyBanditCampOrder(npc, staleCampOrder);
       const previousX = npc.x;
@@ -12521,7 +13795,7 @@ if (typeof Worker !== "undefined") {
         npc.factionExpedition &&
         npc.factionDeparted &&
         npc.targetCastleId !== "central" &&
-        getNPCFaction(npc) !== castleOwner &&
+        !areAlliedFactions(getNPCFaction(npc), castleOwner) &&
         Math.abs(npc.x) <= wallEdge + 48 &&
         Math.abs(npc.z) <= wallEdge + 48
       ) {
@@ -12531,13 +13805,15 @@ if (typeof Worker !== "undefined") {
         npc.navRetryTimer = 0;
         worldStateChanged = true;
       }
-      npc.navPath = Array.isArray(update.path)
-        ? update.path.map((point) => ({ x: point.x, z: point.z }))
-        : [];
-      npc.movementTargetX =
-        npc.navPath[0]?.x ?? update.movementTargetX ?? update.goalX;
-      npc.movementTargetZ =
-        npc.navPath[0]?.z ?? update.movementTargetZ ?? update.goalZ;
+      if (staleNomadOrder) {
+        npc.navPath.length = 0;
+      } else {
+        npc.navPath = copyOffscreenNPCPath(update.path, update.pathBuffer);
+        npc.movementTargetX =
+          npc.navPath[0]?.x ?? update.movementTargetX ?? update.goalX;
+        npc.movementTargetZ =
+          npc.navPath[0]?.z ?? update.movementTargetZ ?? update.goalZ;
+      }
       updateNPCCollisionGridPosition(npc, previousX, previousZ);
       npc.groundY = Number.isFinite(update.groundY)
         ? update.groundY
@@ -12640,9 +13916,11 @@ if (typeof Worker !== "undefined") {
       npc.fallProgress = update.fallProgress;
       npc.taskPhase = update.taskPhase;
       npc.gatePullTimer = update.gatePullTimer;
-      npc.goalX = update.goalX;
-      npc.goalZ = update.goalZ;
-      npc.aiState = activeGateDuty ?? update.aiState;
+      if (!staleNomadOrder) {
+        npc.goalX = update.goalX;
+        npc.goalZ = update.goalZ;
+        npc.aiState = activeGateDuty ?? update.aiState;
+      }
       if (npc.profession === "artisan") {
         if (
           activeGateDuty === "repair-gate" &&
@@ -12660,9 +13938,11 @@ if (typeof Worker !== "undefined") {
       npc.offscreenSiegePhase = update.siegePhase;
       npc.offscreenSiegeTargetDistance = update.siegeTargetDistance;
       npc.attackCooldown = update.actionCooldown;
-      npc.navPath = Array.isArray(update.path) ? update.path : [];
-      npc.movementTargetX = update.goalX;
-      npc.movementTargetZ = update.goalZ;
+      if (!staleNomadOrder) {
+        npc.navPath = copyOffscreenNPCPath(update.path, update.pathBuffer);
+        npc.movementTargetX = update.goalX;
+        npc.movementTargetZ = update.goalZ;
+      }
       npc.movementState = update.moving
         ? getNPCMovementState(npc)
         : "idle";
@@ -12687,6 +13967,15 @@ if (typeof Worker !== "undefined") {
           (attacker.renderActive && !attacker.factionExpedition) ||
           attacker.debugTestBot
         ) continue;
+        if (action.worldAction.type === "bandit-castle-approach") {
+          updateBanditCastleZoneFactions();
+          const zone = findBanditCastleApproach(
+            attacker.x, attacker.z, getNPCFaction(attacker), banditCastleZones,
+          );
+          if (zone?.id === action.worldAction.castleId &&
+              startBanditCastleSiege(attacker, zone)) worldStateChanged = true;
+          continue;
+        }
         if (
           action.worldAction.type === "gate-rock"
         ) {
@@ -12870,6 +14159,18 @@ if (typeof Worker !== "undefined") {
           attacker.debugTestBot
         ) continue;
         const structure = action.structure;
+        if (attacker.role === "bandit") {
+          const owner = structure.targetCastleId === "central"
+            ? castleOwner
+            : outlyingCastlesById.get(structure.targetCastleId)?.faction;
+          if (!attacker.alive || structure.targetCastleId !== attacker.targetCastleId ||
+              !owner || areAlliedFactions(getNPCFaction(attacker), owner)) continue;
+        }
+        if (
+          structure.targetCastleId === "central" &&
+          getNPCFaction(attacker) !== castleOwner &&
+          areAlliedFactions(getNPCFaction(attacker), castleOwner)
+        ) continue;
         if (attacker.playerRecruited) {
           const order = getActivePlayerRecruitSiegeOrder();
           if (
@@ -12906,6 +14207,7 @@ if (typeof Worker !== "undefined") {
         !attacker.alive ||
         !areArmedEnemies(attacker, target)
       ) continue;
+      if (action.projectile && !isNomadProjectileSnapshotCurrent(action, attacker, target)) continue;
       if (
         action.projectile &&
         !(
@@ -12939,10 +14241,10 @@ if (typeof Worker !== "undefined") {
           ) return true;
           const intersection = getLineBoxIntersection(
             attacker.x,
-            attacker.groundY + 1.16,
+            attacker.groundY + getNomadRiderHeightOffset(attacker) + 1.16,
             attacker.z,
             target.x,
-            target.groundY + 0.9,
+            getNomadAttackAimHeight(attacker, target, 0.9),
             target.z,
             box,
           );
@@ -12979,7 +14281,7 @@ if (typeof Worker !== "undefined") {
           return attackerInside !== targetInside;
         })
       ) continue;
-      if (target.isPlayer && action.projectile) {
+      if ((target.isPlayer || target.isLordHorse) && action.projectile) {
         const launchResult = launchNPCProjectile(attacker, target);
         if (launchResult === "launched") confirmOffscreenRangedShot(action);
         if (launchResult === "exhausted") {
@@ -12988,6 +14290,11 @@ if (typeof Worker !== "undefined") {
         attacker.attackCooldown = 1.8;
         continue;
       }
+      if (
+        action.targetNomadMount &&
+        (!shouldAttackNomadMount(attacker, target) ||
+          action.targetMountRevision !== target.mount.revision)
+      ) continue;
       if ((thirdPersonTestMode || godMapViewActive) && action.projectile) {
         const directionX = action.projectile.endX - action.projectile.startX;
         const directionZ = action.projectile.endZ - action.projectile.startZ;
@@ -13004,11 +14311,17 @@ if (typeof Worker !== "undefined") {
           },
         });
       }
-      resolveCombatHit(
-        attacker, target,
-        getNPCAttackDamage(attacker, action.projectile ? null : target), true,
-        Boolean(action.projectile),
-      );
+      if (action.targetNomadMount) {
+        damageNomadMountedHorse(
+          attacker, target, getNPCAttackDamage(attacker, action.projectile ? null : target),
+        );
+      } else {
+        resolveCombatHit(
+          attacker, target,
+          getNPCAttackDamage(attacker, action.projectile ? null : target), true,
+          Boolean(action.projectile),
+        );
+      }
       if (gameOver) return;
       if (action.projectile) confirmOffscreenRangedShot(action);
       attacker.attackCooldown = action.weaponType >= 2 ? 1.8 : 0.9;
@@ -13060,6 +14373,7 @@ if (typeof Worker !== "undefined") {
     });
     npcOffscreenWorker?.terminate();
     npcOffscreenWorker = null;
+    nomadMountCorpses.workerUnavailable();
     if (pendingGuardHits.size > 0) {
       console.error("Pending NPC guard decisions were lost when the worker failed.");
       showToast("背景戰鬥已中斷，未完成的防禦判定無法套用。");
@@ -13086,13 +14400,35 @@ if (typeof Worker !== "undefined") {
 initializeFactionExpeditions();
 
 function applyNPCOffscreenState(npc, state) {
-  if (!state) return;
+  if (!state) return false;
+  if (npc.mount && state.mount) applyNomadMountWorkerState(npc.mount, state.mount);
+  if ((npc.banditSiegeRevision ?? 0) > (state.banditSiegeRevision ?? 0)) return true;
   const wasAlive = npc.alive;
   npc.nearestCombatScanTimer = 0;
   npc.nearestCombatTargetIndex = -1;
+  const activeNomadOrder =
+    !(npc.occupationGarrison && !npc.homeCastleId &&
+      isNomadOccupationGroundPatrol(npc)) &&
+    Number.isInteger(npc.nomadInvasionBatchId) &&
+    npc.nomadInvasionBatchId >= 0 &&
+    ["travel", "wait", "raid", "central-siege", "castle-siege"].includes(npc.nomadInvasionMode);
+  const staleNomadOrder = activeNomadOrder && (
+    (state.nomadInvasionBatchId !== undefined &&
+      state.nomadInvasionBatchId !== npc.nomadInvasionBatchId) ||
+    (state.nomadInvasionMode !== undefined &&
+      state.nomadInvasionMode !== npc.nomadInvasionMode) ||
+    (state.nomadInvasionGoalX !== undefined &&
+      state.nomadInvasionGoalX !== npc.nomadInvasionGoalX) ||
+    (state.nomadInvasionGoalZ !== undefined &&
+      state.nomadInvasionGoalZ !== npc.nomadInvasionGoalZ)
+  );
+  if (staleNomadOrder && ["central-siege", "castle-siege"].includes(npc.nomadInvasionMode)) return true;
   const activeVillageCampOrder =
-    Number.isInteger(npc.banditCampId) &&
-    ["village-raid", "return"].includes(npc.banditCampMode);
+    (
+      Number.isInteger(npc.banditCampId) &&
+      ["village-raid", "return"].includes(npc.banditCampMode)
+    ) ||
+    (activeNomadOrder && !["central-siege", "castle-siege"].includes(npc.nomadInvasionMode));
   if (activeVillageCampOrder) {
     npc.centralPostCombatPending = false;
     npc.centralPostCombatOrder = false;
@@ -13103,7 +14439,7 @@ function applyNPCOffscreenState(npc, state) {
     npc.alive &&
     npc.targetCastleId !== "central" &&
     getNPCFaction(npc) !== "lord" &&
-    getNPCFaction(npc) !== castleOwner
+    !areAlliedFactions(getNPCFaction(npc), castleOwner)
   ) {
     assignPostCombatCentralSiege(npc);
   }
@@ -13116,6 +14452,10 @@ function applyNPCOffscreenState(npc, state) {
     "movementState",
     "banditCampId",
     "banditCampMode",
+    "nomadInvasionBatchId",
+    "nomadInvasionMode",
+    "nomadInvasionGoalX",
+    "nomadInvasionGoalZ",
     "campX",
     "campZ",
     "campSlot",
@@ -13125,6 +14465,7 @@ function applyNPCOffscreenState(npc, state) {
     "campTaskTimer",
     "campGoalX",
     "campGoalZ",
+    "villageHuntActive",
     "villageRaidWanderStep",
     "villageRaidWanderX",
     "villageRaidWanderZ",
@@ -13132,6 +14473,9 @@ function applyNPCOffscreenState(npc, state) {
     "refugeCastleId",
     "refugeState",
     "refugeSafeTimer",
+    "refugeEscapeGoalReady",
+    "refugeEscapeRetry",
+    "refugeEscapeWarning",
     "fleeTargetIndex",
     "fleeSpeedMultiplier",
     "combatMode",
@@ -13170,6 +14514,17 @@ function applyNPCOffscreenState(npc, state) {
     "rangedFiringX",
     "rangedFiringZ",
     "rangedFiringElapsed",
+    "nomadRetreatActive",
+    "nomadRetreatRetry",
+    "nomadOrbitActive",
+    "nomadOrbitTargetIndex",
+    "nomadOrbitX",
+    "nomadOrbitZ",
+    "nomadOrbitCenterX",
+    "nomadOrbitCenterZ",
+    "nomadOrbitRetry",
+    "nomadOrbitSide",
+    "nomadOrbitBlockedTime",
     "rangedResumeGoalX",
     "rangedResumeGoalZ",
     "rangedResumeAiState",
@@ -13218,6 +14573,13 @@ function applyNPCOffscreenState(npc, state) {
     "planCount",
     "taskTargetIndex",
     "villageWanderRemaining",
+    "villageWorkCycle",
+    "villageWorkType",
+    "villageWorkPhase",
+    "villageWorkDestinationX",
+    "villageWorkDestinationZ",
+    "villageWorkHeading",
+    "villageWorkDestinationHeading",
     "cityWanderRemaining",
     "commutePhase",
     "commuteReleaseTimer",
@@ -13237,6 +14599,20 @@ function applyNPCOffscreenState(npc, state) {
     "expeditionSourceBypassComplete",
   ];
   for (const key of keys) {
+    if (
+      activeNomadOrder &&
+      (key === "nomadInvasionBatchId" || key === "nomadInvasionMode" ||
+        key === "nomadInvasionGoalX" || key === "nomadInvasionGoalZ")
+    ) continue;
+    if (
+      staleNomadOrder &&
+      (key === "aiState" || key === "goalX" || key === "goalZ" ||
+        key === "navTargetX" || key === "navTargetZ" ||
+        key === "stuckDetour" || key === "taskPhase" || key === "taskTimer" ||
+        key === "stationaryAtGoal" || key === "pauseRemaining" ||
+        key === "villageRaidWanderStep" || key === "villageRaidWanderX" ||
+        key === "villageRaidWanderZ" || key === "villageHuntActive")
+    ) continue;
     if (
       activeVillageCampOrder &&
       (key === "centralPostCombatPending" || key === "centralPostCombatOrder")
@@ -13258,11 +14634,15 @@ function applyNPCOffscreenState(npc, state) {
     npc.stuckFailsafeGoalZ = state.goalZ;
   }
   if (!npc.alive) npc.healthBarTimer = 0;
-  if (wasAlive && !npc.alive && npc.role === "civilian") {
-    scheduleSpecialistRespawn(npc, performance.now() / 1000);
-    updateNPCPopulationLabels();
-    checkTerritoryDefeat();
+  if (wasAlive && !npc.alive) {
+    if (npc.profession === "artisan" || npc.profession === "chef" ||
+        npc.profession === "recruiter") handleSpecialistDeath(npc);
+    if (npc.role === "civilian") {
+      updateNPCPopulationLabels();
+      checkTerritoryDefeat();
+    }
   }
+  return staleNomadOrder;
 }
 
 function findNearbyWalkableMealExitPosition(npc) {
@@ -13409,6 +14789,13 @@ function registerOffscreenNPCSimulation(npc) {
     route = [];
     routeIndex = 0;
     loopRoute = false;
+  } else if (isNomadOccupationGroundPatrol(npc) && !npc.homeCastleId) {
+    route = [];
+  } else if (
+    npc.nomadInvasionMode === "raid" ||
+    npc.banditCampMode === "village-raid"
+  ) {
+    route = [];
   } else if (
     isCastleDefender(npc) &&
     !isOnWall(npc)
@@ -13467,6 +14854,7 @@ function registerOffscreenNPCSimulation(npc) {
     state: getNPCOffscreenState(npc),
     villageRaidActive,
     centralCastleBattleActive: isCentralCastleBattleActive(),
+    centralRefugeAreaUnsafe,
     villageWorkPoints: villageWorkPointsForOffscreen,
     index: npc.index,
     generation: npc.generation ?? 0,
@@ -13512,11 +14900,13 @@ function registerOffscreenNPCSimulation(npc) {
             index: activeCombatTarget.index,
             generation: activeCombatTarget.generation ?? 0,
             isPlayer: activeCombatTarget.isPlayer === true,
+            isLordHorse: activeCombatTarget.isLordHorse === true,
             invulnerable: activeCombatTarget.isPlayer ? activeCombatTarget.invulnerable : undefined,
             x: activeCombatTarget.x,
             z: activeCombatTarget.z,
             groundY: activeCombatTarget.groundY,
             faction: getNPCFaction(activeCombatTarget),
+            role: activeCombatTarget.role,
             playerRecruited: activeCombatTarget.playerRecruited === true,
             alive: activeCombatTarget.alive,
             weaponType: activeCombatTarget.weaponType,
@@ -13629,6 +15019,11 @@ function getNPCVillageReturn(npc) {
     entry: getCitizenVillageEntryPoint(npc),
     home: getCitizenVillagePoint(npc),
     road: { x: 0, z: Math.max(villageHome.z, -hillSlopeEndRadius) },
+    workSites: villageWorkSitesForOffscreen,
+    castleReturn: {
+      x: getCitizenGateLane(npc).x,
+      z: -wallEdge + 13,
+    },
     gateAlignmentZ: gateZ - 1.25,
     gateFaceZ,
     gateHalfWidth,
@@ -13650,7 +15045,9 @@ function getNPCRefugeCastleId(npc) {
 function getNPCRefugeGate(npc, forceRefuge = false) {
   if (
     npc.role !== "civilian" ||
-    (getNPCRefugeCastleId(npc) !== "central" && !forceRefuge)
+    (getNPCRefugeCastleId(npc) !== "central" && !forceRefuge &&
+      !(npc.profession === "citizen" && !npc.homeCastleId &&
+        Number.isInteger(npc.villageWorkPointIndex)))
   ) return null;
   const laneCount = 5;
   const laneSpacing = 1.45;
@@ -13664,6 +15061,7 @@ function getNPCRefugeGate(npc, forceRefuge = false) {
     insideZ: gateZ + 5,
     insideHalfExtent: wallEdge - wallThickness / 2 - 0.1,
     threatRange: getNPCBaseVisionRange(npc),
+    castleThreatRadius: wallEdge + 45,
   };
 }
 
@@ -13690,6 +15088,9 @@ function getNPCOffscreenState(npc) {
   const villageReturn = getNPCVillageReturn(npc);
   return {
     index: npc.index,
+    mount: npc.mount,
+    mountDetached: npc.mountDetached,
+    nomadBandit: npc.nomadBandit === true,
     x: npc.x,
     z: npc.z,
     groundY: npc.groundY,
@@ -13700,6 +15101,11 @@ function getNPCOffscreenState(npc) {
     movementState: npc.movementState,
     banditCampId: npc.banditCampId,
     banditCampMode: npc.banditCampMode,
+    banditSiegeRevision: npc.banditSiegeRevision ?? 0,
+    nomadInvasionBatchId: npc.nomadInvasionBatchId,
+    nomadInvasionMode: npc.nomadInvasionMode,
+    nomadInvasionGoalX: npc.nomadInvasionGoalX,
+    nomadInvasionGoalZ: npc.nomadInvasionGoalZ,
     campOrderRevision: npc.campOrderRevision ?? 0,
     campX: npc.campX,
     campZ: npc.campZ,
@@ -13712,6 +15118,7 @@ function getNPCOffscreenState(npc) {
     campGoalZ: npc.campGoalZ,
     campRaidVillageX: npc.campRaidVillageX,
     campRaidVillageZ: npc.campRaidVillageZ,
+    villageHuntActive: npc.villageHuntActive,
     villageRaidWanderStep: npc.villageRaidWanderStep,
     villageRaidWanderX: npc.villageRaidWanderX,
     villageRaidWanderZ: npc.villageRaidWanderZ,
@@ -13727,6 +15134,9 @@ function getNPCOffscreenState(npc) {
     refugeCastleId: getNPCRefugeCastleId(npc),
     refugeState: npc.refugeState ?? null,
     refugeSafeTimer: npc.refugeSafeTimer ?? 0,
+    refugeEscapeGoalReady: npc.refugeEscapeGoalReady === true,
+    refugeEscapeRetry: npc.refugeEscapeRetry ?? 0,
+    refugeEscapeWarning: npc.refugeEscapeWarning === true,
     fleeTargetIndex: npc.fleeTargetIndex ?? -1,
     fleeSpeedMultiplier: npc.fleeSpeedMultiplier,
     faction: getNPCFaction(npc),
@@ -13780,6 +15190,17 @@ function getNPCOffscreenState(npc) {
     rangedFiringX: npc.rangedFiringX,
     rangedFiringZ: npc.rangedFiringZ,
     rangedFiringElapsed: npc.rangedFiringElapsed,
+    nomadRetreatActive: npc.nomadRetreatActive,
+    nomadRetreatRetry: npc.nomadRetreatRetry,
+    nomadOrbitActive: npc.nomadOrbitActive,
+    nomadOrbitTargetIndex: npc.nomadOrbitTargetIndex,
+    nomadOrbitX: npc.nomadOrbitX,
+    nomadOrbitZ: npc.nomadOrbitZ,
+    nomadOrbitCenterX: npc.nomadOrbitCenterX,
+    nomadOrbitCenterZ: npc.nomadOrbitCenterZ,
+    nomadOrbitRetry: npc.nomadOrbitRetry,
+    nomadOrbitSide: npc.nomadOrbitSide,
+    nomadOrbitBlockedTime: npc.nomadOrbitBlockedTime,
     rangedResumeGoalX: npc.rangedResumeGoalX,
     rangedResumeGoalZ: npc.rangedResumeGoalZ,
     rangedResumeAiState: npc.rangedResumeAiState,
@@ -13848,6 +15269,13 @@ function getNPCOffscreenState(npc) {
     villageCommuteEnabled: npc.villageCommuteEnabled,
     villageWorkPointIndex: npc.villageWorkPointIndex,
     villageWanderRemaining: npc.villageWanderRemaining,
+    villageWorkCycle: npc.villageWorkCycle,
+    villageWorkType: npc.villageWorkType,
+    villageWorkPhase: npc.villageWorkPhase,
+    villageWorkDestinationX: npc.villageWorkDestinationX,
+    villageWorkDestinationZ: npc.villageWorkDestinationZ,
+    villageWorkHeading: npc.villageWorkHeading,
+    villageWorkDestinationHeading: npc.villageWorkDestinationHeading,
     cityWanderRemaining: npc.cityWanderRemaining,
     commutePhase: npc.commutePhase,
     commuteReleaseTimer: npc.commuteReleaseTimer,
@@ -13995,14 +15423,23 @@ function updateVillageRefugeWorldState(delta) {
   if (villageRefugeThreatScanElapsed < 0.25) return;
   villageRefugeThreatScanElapsed %= 0.25;
   updateCastleThreatStates();
+  centralRefugeAreaUnsafe = hasCentralRefugeDanger(
+    npcCrowd, villageWorkPoints, wallEdge + 45, getNPCFaction,
+  );
   villageRaidActive = banditCamps.some((camp) =>
     camp.schedule.phase === "raid" && camp.schedule.target?.kind === "village"
-  );
+  ) || nomadInvasionSchedule.batches.some((batch) => batch.phase === "raid");
   const banditNearVillage = gameStarted && hasBanditNearVillage(npcCrowd, villageWorkPoints);
   if (banditNearVillage && !villageBanditAlertActive) {
     showToast("村莊遭到襲擊！請領主保護人民");
   }
   villageBanditAlertActive = banditNearVillage;
+  const banditAttackingCitizen =
+    gameStarted && hasBanditAttackingCitizen(npcCrowd, villageWorkPoints);
+  if (banditAttackingCitizen && !villageBanditAttackAlertActive) {
+    showToast("村莊遭到襲擊！請領主保護人民");
+  }
+  villageBanditAttackAlertActive = banditAttackingCitizen;
   if (!isCentralRefugeeOutside(npcCrowd[villageRefugeSightedIndex])) {
     villageRefugeSightedIndex = -1;
   }
@@ -14031,7 +15468,7 @@ function updateVillageRefugeWorldState(delta) {
     if (
       !isArmedNPC(bandit) ||
       getNPCFaction(bandit) === "civilian" ||
-      getNPCFaction(bandit) === castleOwner ||
+      areAlliedFactions(getNPCFaction(bandit), castleOwner) ||
       isPhysicallyInsideCity(bandit)
     ) continue;
     const gateAttackSlot = Number.isInteger(bandit.gateAttackSlot)
@@ -14064,6 +15501,7 @@ function syncOffscreenNPCWorld() {
   enforceSceneCorpseLimit();
   npcRetiredIndexScratch.clear();
   for (const npc of npcCrowd) {
+    cancelAlliedCentralSiege(npc);
     if (!isExpiredNPCCorpse(npc) || npc.recyclePending || npc.recycleReady) continue;
     npcRetiredIndexScratch.add(npc.index);
     npc.recyclePending = Boolean(npcOffscreenWorker);
@@ -14081,6 +15519,8 @@ function syncOffscreenNPCWorld() {
     npcRetiredIndexScratch.clear();
   }
   if (!npcOffscreenWorker) return;
+  updateBanditCastleZoneFactions();
+  npcOffscreenWorker.postMessage({ type: "bandit-castle-zones", castles: banditCastleZones });
   const combatants = npcCrowd
     .filter((npc) =>
       npc.alive &&
@@ -14088,7 +15528,12 @@ function syncOffscreenNPCWorld() {
         ["soldier", "bandit", "civilian"].includes(npc.role)
       )
     );
-  if (gameStarted) combatants.push(playerCombatant);
+  if (gameStarted) {
+    combatants.push(playerCombatant);
+    if (horseRiding.mounted && lordHorseLifecycle.alive && !lordHorseCombatant.invulnerable) {
+      combatants.push(lordHorseCombatant);
+    }
+  }
   let expiredOffscreenStates;
   const offscreenStates = npcCrowd.filter((npc) => {
     if (npc.renderActive) return false;
@@ -14160,10 +15605,18 @@ function syncOffscreenNPCWorld() {
       targetCastleId: npc.targetCastleId,
       insideOutlyingCastleIds: insideOutlyingCastleIds.get(npc.index) ?? [],
       isPlayer: npc.isPlayer === true,
+      isLordHorse: npc.isLordHorse === true,
+      nomadRiderHeightOffset: getNomadRiderHeightOffset(npc),
+      nomadMountRevision: npc.nomadBandit ? npc.mount?.revision : undefined,
+      nomadMounted: npc.nomadBandit && npc.mount?.phase === "mounted",
       invulnerable: npc.isPlayer ? npc.invulnerable : undefined,
       testEnemyMode: npc.isPlayer ? npc.testEnemyMode : undefined,
       motionVelocityX: npc.motionVelocityX,
       motionVelocityZ: npc.motionVelocityZ,
+      moving: npc.moving,
+      targetIndex: npc.targetIndex,
+      attackTargetIndex: npc.attackTargetIndex,
+      attackTimer: npc.attackTimer,
     });
   }
   npcOffscreenWorker.postMessage(
@@ -14181,6 +15634,7 @@ function syncOffscreenNPCWorld() {
       type: "sync-states",
       villageRaidActive,
       centralCastleBattleActive: isCentralCastleBattleActive(),
+      centralRefugeAreaUnsafe,
       villageWorkPoints: villageWorkPointsForOffscreen,
       states: offscreenStates.slice(offset, offset + stateBatchSize)
         .map((npc) => ({
@@ -14190,6 +15644,7 @@ function syncOffscreenNPCWorld() {
           z: npc.z,
           alive: npc.alive,
           health: npc.health,
+          mount: npc.mount,
           corpseTimer: npc.corpseTimer,
           fallProgress: npc.fallProgress,
           manualSpawnKind: npc.manualSpawnKind,
@@ -14223,6 +15678,17 @@ function syncOffscreenNPCWorld() {
             : [],
           goalX: npc.goalX,
           goalZ: npc.goalZ,
+          banditSiegeRevision: npc.banditSiegeRevision ?? 0,
+          nomadInvasionBatchId: npc.nomadInvasionBatchId,
+          nomadInvasionMode: npc.nomadInvasionMode,
+          nomadInvasionGoalX: npc.nomadInvasionGoalX,
+          nomadInvasionGoalZ: npc.nomadInvasionGoalZ,
+          campRaidVillageX: npc.campRaidVillageX,
+          campRaidVillageZ: npc.campRaidVillageZ,
+          villageHuntActive: npc.villageHuntActive,
+          villageRaidWanderStep: npc.villageRaidWanderStep,
+          villageRaidWanderX: npc.villageRaidWanderX,
+          villageRaidWanderZ: npc.villageRaidWanderZ,
           anchorX: npc.homeCastleId
             ? outlyingCastlesById.get(npc.homeCastleId)?.x
             : npc.anchorX,
@@ -14451,7 +15917,7 @@ function getCentralPostCombatSiegeTarget(npc) {
     !npc.alive ||
     (npc.role !== "soldier" && npc.role !== "bandit") ||
     getNPCFaction(npc) === "lord" ||
-    getNPCFaction(npc) === castleOwner ||
+    areAlliedFactions(getNPCFaction(npc), castleOwner) ||
     Math.abs(npc.x) > wallEdge + 48 ||
     Math.abs(npc.z) > wallEdge + 48
   ) return null;
@@ -14975,8 +16441,12 @@ function isNPCGroundTransitionWalkable(
 }
 
 function hasDynamicNPCObstacle(npc, x, z, groundY, clearance = 0.18) {
-  const radius = npcCollisionRadius * npc.scale + clearance;
-  const height = npcCollisionHeight * npc.scale;
+  const radius = (npc.isNomadMount
+    ? HORSE_COLLISION_RADIUS
+    : npcCollisionRadius * npc.scale) + clearance;
+  const height = npc.isNomadMount
+    ? HORSE_RIDER_COLLISION_HEIGHT
+    : npcCollisionHeight * npc.scale;
   const npcTop = groundY + height;
   const searchRadius = radius + npcCollisionRadius * 1.1;
   const minCellX = Math.floor((x - searchRadius) / npcCollisionCellSize);
@@ -15001,12 +16471,16 @@ function hasDynamicNPCObstacle(npc, x, z, groundY, clearance = 0.18) {
             )
           )
         ) continue;
-        const otherHeight = npcCollisionHeight * other.scale;
+        const otherHeight = other.isNomadMount
+          ? HORSE_RIDER_COLLISION_HEIGHT
+          : npcCollisionHeight * other.scale;
         if (
           npcTop <= other.groundY ||
           groundY >= other.groundY + otherHeight
         ) continue;
-        const minimumDistance = radius + npcCollisionRadius * other.scale;
+        const minimumDistance = radius + (other.isNomadMount
+          ? HORSE_COLLISION_RADIUS
+          : npcCollisionRadius * other.scale);
         if (
           (x - other.x) * (x - other.x) +
             (z - other.z) * (z - other.z) <
@@ -15050,6 +16524,10 @@ function isNPCNavigationPositionWalkable(
   const radius = npcCollisionRadius * npc.scale + npcObstaclePadding;
   const height = npcCollisionHeight * npc.scale;
   const onWallLevel = npc.groundY >= wallTopY - 0.1;
+  if (
+    onWallLevel && !npc.homeCastleId && npc.wallSide >= 0 &&
+    !isCentralWallNavigationPosition(centralWallNavigation, x, z)
+  ) return false;
   if (
     avoidPatrolBuildings &&
     hitsPatrolBuilding(getPatrolBuildingBoxes(npc), x, z, radius, originX, originZ)
@@ -15458,6 +16936,7 @@ function createNPCNavigationJob(npc, targetX, targetZ, offscreen = false) {
   const height = npcCollisionHeight * npc.scale;
   const radius = npcCollisionRadius * npc.scale + npcObstaclePadding;
   const onWallLevel = npc.groundY >= wallTopY - 0.1;
+  const centralWall = !npc.homeCastleId && npc.wallSide >= 0 && onWallLevel;
   const stairBoxes = onWallLevel
     ? []
     : [...stairExclusionBoxes, ...runtimeStairExclusionBoxes];
@@ -15503,6 +16982,8 @@ function createNPCNavigationJob(npc, targetX, targetZ, offscreen = false) {
         castleId: "central",
         minX: bounds.min.x,
         maxX: bounds.max.x,
+        minY: centralWall ? bounds.min.y : undefined,
+        maxY: centralWall ? bounds.max.y : undefined,
         minZ: bounds.min.z,
         maxZ: bounds.max.z,
       });
@@ -15520,12 +17001,17 @@ function createNPCNavigationJob(npc, targetX, targetZ, offscreen = false) {
         castleId: castle.id,
         minX: bounds.min.x,
         maxX: bounds.max.x,
+        minY: centralWall ? bounds.min.y : undefined,
+        maxY: centralWall ? bounds.max.y : undefined,
         minZ: bounds.min.z,
         maxZ: bounds.max.z,
       });
     }
   }
   const obstacles = [];
+  const towerInnerHeight = centralWall && !offscreen
+    ? Math.min(npc.groundY + height, towerPassageTopY)
+    : npc.groundY;
   for (const tower of towerPositions) {
     obstacles.push({
       x: tower.x,
@@ -15534,7 +17020,7 @@ function createNPCNavigationJob(npc, targetX, targetZ, offscreen = false) {
         ? towerRadiusAt(npc.groundY)
         : towerOuterRadius,
       innerRadius: onWallLevel
-        ? Math.max(0, towerRadiusAt(npc.groundY) - towerInwardWallExtra)
+        ? Math.max(0, towerRadiusAt(towerInnerHeight) - towerInwardWallExtra)
         : 0,
       passageDirections: tower.passageDirections,
       passageHalfAngle: towerPassageHalfAngle,
@@ -15549,6 +17035,9 @@ function createNPCNavigationJob(npc, targetX, targetZ, offscreen = false) {
     goalZ: targetZ,
     radius,
     height,
+    centralWall: centralWall
+      ? centralWallNavigation
+      : null,
     cellSize: npcNavigationCellSize,
     maxNodes: npcNavigationMaxNodes,
     maxMargin: npcNavigationSearchMargin,
@@ -15732,8 +17221,13 @@ function getDynamicGateLineOfSightBoxes() {
 }
 
 function isBanditCampTravel(npc) {
-  return Number.isInteger(npc.banditCampId) &&
-    (npc.aiState === "village-raid" || npc.aiState === "camp-return");
+  return (
+    Number.isInteger(npc.banditCampId) &&
+    (npc.aiState === "village-raid" || npc.aiState === "camp-return")
+  ) || (
+    Number.isInteger(npc.nomadInvasionBatchId) &&
+    ["nomad-invasion-travel", "village-raid"].includes(npc.aiState)
+  );
 }
 
 function findNPCPath(npc, targetX, targetZ) {
@@ -15753,6 +17247,8 @@ function findNPCPath(npc, targetX, targetZ) {
   npc.navPathRequestedAt = npc.debugTestBot ? performance.now() : null;
   npc.pendingNavTargetX = targetX;
   npc.pendingNavTargetZ = targetZ;
+  npc.pendingNavStartX = npc.x;
+  npc.pendingNavStartZ = npc.z;
   npcNavigationPendingCount += 1;
   const distance = Math.hypot(targetX - npc.x, targetZ - npc.z);
   const segmentRatio = isBanditCampTravel(npc) && distance > 80
@@ -15769,12 +17265,201 @@ function findNPCPath(npc, targetX, targetZ) {
   return [];
 }
 
+function findNomadMountPath(
+  mount,
+  targetX = Number.isFinite(mount.recoveryTargetX) ? mount.recoveryTargetX : mount.goalX,
+  targetZ = Number.isFinite(mount.recoveryTargetZ) ? mount.recoveryTargetZ : mount.goalZ,
+) {
+  if (
+    !npcPathWorker ||
+    mount.navPathPending ||
+    npcNavigationPendingCount >= npcNavigationWorkerLimit
+  ) return false;
+  const requestId = ++npcNavigationRequestId;
+  mount.navPathPending = true;
+  mount.navPathRequestId = requestId;
+  mount.pendingNavTargetX = targetX;
+  mount.pendingNavTargetZ = targetZ;
+  npcNavigationPendingCount += 1;
+  nomadMountPathRequests.set(requestId, mount);
+  npcPathWorker.postMessage({
+    requestId,
+    job: createNPCNavigationJob(mount, targetX, targetZ, true),
+  });
+  return true;
+}
+
+function updateNomadMountEscape(mount, delta) {
+  if (mount.state.phase !== "fleeing") return;
+  if (
+    Number.isFinite(mount.recoveryTargetX) &&
+    Math.hypot(
+      mount.recoveryTargetX - mount.x,
+      mount.recoveryTargetZ - mount.z,
+    ) <= 0.75
+  ) {
+    mount.recoveryTargetX = NaN;
+    mount.recoveryTargetZ = NaN;
+    mount.navPath.length = 0;
+    mount.navRetryTimer = 0;
+  }
+  const remaining = Math.hypot(mount.goalX - mount.x, mount.goalZ - mount.z);
+  if (remaining <= 0.75) {
+    mount.moving = false;
+    return;
+  }
+  mount.navRetryTimer = Math.max(0, mount.navRetryTimer - delta);
+  while (
+    mount.navPath.length > 0 &&
+    Math.hypot(mount.navPath[0].x - mount.x, mount.navPath[0].z - mount.z) < 0.55
+  ) mount.navPath.shift();
+
+  let targetX = mount.goalX;
+  let targetZ = mount.goalZ;
+  let directWalkable = false;
+  const hasStuckDetour =
+    mount.navPath.length === 0 &&
+    updateNPCStuckDetour(mount, mount.goalX, mount.goalZ, delta);
+  if (hasStuckDetour) {
+    targetX = mount.stuckDetour.x;
+    targetZ = mount.stuckDetour.z;
+    directWalkable = true;
+  } else if (mount.navPath.length === 0) {
+    const probeDistance = Math.min(6, remaining);
+    const probeRatio = probeDistance / remaining;
+    const probeX = mount.x + (mount.goalX - mount.x) * probeRatio;
+    const probeZ = mount.z + (mount.goalZ - mount.z) * probeRatio;
+    directWalkable = isNPCNavigationStepWalkable(
+      mount, mount.x, mount.z, probeX, probeZ, false,
+    ) && !hasDynamicNPCObstacle(mount, probeX, probeZ, mount.groundY, 0.08);
+    if (!directWalkable) {
+      const started = startNPCStuckDetour(
+        mount,
+        mount.goalX,
+        mount.goalZ,
+        (x, z) =>
+          isNPCNavigationStepWalkable(mount, mount.x, mount.z, x, z, false) &&
+          !hasDynamicNPCObstacle(
+            mount,
+            x,
+            z,
+            getNPCGroundHeightAt(mount, x, z),
+            0.08,
+          ),
+      );
+      if (started) {
+        if (mount.navPathPending) {
+          nomadMountPathRequests.delete(mount.navPathRequestId);
+          mount.navPathPending = false;
+          mount.navPathRequestId = -1;
+        }
+        targetX = mount.stuckDetour.x;
+        targetZ = mount.stuckDetour.z;
+        directWalkable = true;
+      }
+    }
+    if (
+      !directWalkable &&
+      !mount.navPathPending &&
+      mount.navRetryTimer === 0
+    ) {
+      if (!findNomadMountPath(mount)) mount.navRetryTimer = 0.25;
+    }
+    if (!directWalkable) {
+      mount.moving = false;
+      mount.stuckSeconds += delta;
+      if (mount.stuckSeconds >= 3) {
+        mount.navPath.length = 0;
+        mount.navRetryTimer = 0;
+        const recoveryQueued = requestNomadMountRecovery(mount);
+        if (!recoveryQueued && !mount.stuckWarning) {
+          console.warn("Visible nomad mount is blocked while fleeing.", mount.index);
+          mount.stuckWarning = true;
+        }
+        mount.stuckSeconds = 0;
+      }
+      return;
+    }
+  } else {
+    targetX = mount.navPath[0].x;
+    targetZ = mount.navPath[0].z;
+  }
+
+  const dx = targetX - mount.x;
+  const dz = targetZ - mount.z;
+  const distance = Math.hypot(dx, dz);
+  if (distance < 0.001) {
+    mount.moving = false;
+    return;
+  }
+  const step = Math.min(getHorseRidingSpeed(PLAYER_RUN_SPEED, false) * delta, distance);
+  const nextX = mount.x + dx / distance * step;
+  const nextZ = mount.z + dz / distance * step;
+  const nextGroundY = getNPCGroundHeightAt(mount, nextX, nextZ);
+  if (
+    !isNPCNavigationStepWalkable(mount, mount.x, mount.z, nextX, nextZ, false) ||
+    hasDynamicNPCObstacle(mount, nextX, nextZ, nextGroundY, 0.08)
+  ) {
+    mount.moving = false;
+    mount.stuckSeconds += delta;
+    if (mount.stuckSeconds >= 3) {
+      mount.navPath.length = 0;
+      mount.navRetryTimer = 0;
+      requestNomadMountRecovery(mount);
+      mount.stuckSeconds = 0;
+    }
+    return;
+  }
+
+  const previousX = mount.x;
+  const previousZ = mount.z;
+  mount.x = nextX;
+  mount.z = nextZ;
+  mount.groundY = getNPCGroundHeightAt(mount, mount.x, mount.z);
+  mount.heading = Math.atan2(-dx, -dz);
+  mount.moving = step > 0;
+  mount.stuckSeconds = 0;
+  mount.stuckWarning = false;
+  updateNPCCollisionGridPosition(mount, previousX, previousZ);
+}
+
+function requestNomadMountRecovery(mount) {
+  const toGoalX = mount.goalX - mount.x;
+  const toGoalZ = mount.goalZ - mount.z;
+  const distance = Math.hypot(toGoalX, toGoalZ);
+  if (distance < 0.001) return false;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const side = mount.recoverySide;
+    mount.recoverySide = -side;
+    const candidateX = mount.x - toGoalZ / distance * side * 2.5;
+    const candidateZ = mount.z + toGoalX / distance * side * 2.5;
+    const candidateY = getNPCGroundHeightAt(mount, candidateX, candidateZ);
+    if (
+      !isNPCNavigationStepWalkable(
+        mount, mount.x, mount.z, candidateX, candidateZ, false,
+      ) ||
+      hasDynamicNPCObstacle(mount, candidateX, candidateZ, candidateY, 0.08)
+    ) continue;
+    mount.recoveryTargetX = candidateX;
+    mount.recoveryTargetZ = candidateZ;
+    if (!mount.navPathPending && !findNomadMountPath(mount, candidateX, candidateZ)) {
+      mount.navRetryTimer = 0.25;
+    }
+    return true;
+  }
+  return false;
+}
+
 function canNPCMoveTo(npc, x, z, ignorePlayer = false) {
   const bodyRadius = npcCollisionRadius * npc.scale;
   const radius = bodyRadius + npcObstaclePadding;
   const height = npcCollisionHeight * npc.scale;
   const onWallLevel = npc.groundY >= wallTopY - 0.1;
   const outlyingWallPatrol = Boolean(npc.homeCastleId && npc.garrisonLevel === "wall");
+  if (outlyingWallPatrol) {
+    const castle = outlyingCastlesById.get(npc.homeCastleId);
+    if (!castle || !isOutlyingGarrisonWallPositionWalkable(castle, x, z)) return false;
+  }
   if (
     isGroundPatrol(npc) &&
     hitsPatrolBuilding(getPatrolBuildingBoxes(npc), x, z, radius, npc.x, npc.z)
@@ -15825,7 +17510,8 @@ function canNPCMoveTo(npc, x, z, ignorePlayer = false) {
   ) {
     const playerDx = x - player.position.x;
     const playerDz = z - player.position.z;
-    const minimumDistance = bodyRadius + playerCollisionRadius;
+    const minimumDistance = bodyRadius +
+      (horseRiding?.mounted ? HORSE_NPC_PUSH_RADIUS : playerCollisionRadius);
     if (playerDx * playerDx + playerDz * playerDz < minimumDistance * minimumDistance) return false;
   }
 
@@ -15840,11 +17526,15 @@ function canNPCMoveTo(npc, x, z, ignorePlayer = false) {
       if (!cell) continue;
       for (const other of cell) {
         if (other === npc || !other.alive) continue;
-        const otherHeight = npcCollisionHeight * other.scale;
+        const otherHeight = other.isNomadMount
+          ? HORSE_RIDER_COLLISION_HEIGHT
+          : npcCollisionHeight * other.scale;
         if (npcTop <= other.groundY || groundY >= other.groundY + otherHeight) continue;
         const dx = x - other.x;
         const dz = z - other.z;
-        const minimumDistance = bodyRadius + npcCollisionRadius * other.scale;
+        const minimumDistance = bodyRadius + (other.isNomadMount
+          ? HORSE_COLLISION_RADIUS
+          : npcCollisionRadius * other.scale);
         const distanceSquared = dx * dx + dz * dz;
         if (distanceSquared >= minimumDistance * minimumDistance) continue;
 
@@ -15989,7 +17679,17 @@ function applyNPCSeparation(npc, delta) {
       const cell = npcCollisionGrid.get(`${cellX}:${cellZ}`);
       if (!cell) continue;
       for (const other of cell) {
-        if (other === npc || !other.alive) continue;
+        if (other === npc || other.isNomadMount || !other.alive) continue;
+        if (npc.role === "civilian" && other.role === "bandit") continue;
+        const bothCentralSoldiers =
+          (npc.role === "soldier" || npc.role === "bandit") &&
+          (other.role === "soldier" || other.role === "bandit") &&
+          (isCastleAttacker(npc) || isCastleDefender(npc)) &&
+          (isCastleAttacker(other) || isCastleDefender(other));
+        if (
+          bothCentralSoldiers &&
+          getNPCFaction(npc) !== getNPCFaction(other)
+        ) continue;
         const otherHeight = npcCollisionHeight * other.scale;
         if (
           npc.groundY + height <= other.groundY ||
@@ -16159,8 +17859,64 @@ function findNearbyWalkableTeleportPoint(
 }
 
 function recoverStuckNPC(npc, targetX, targetZ) {
+  if (!npc.homeCastleId && npc.wallSide >= 0 && npc.groundY >= wallTopY - 0.1) {
+    if (!isNPCNavigationPositionWalkable(npc, npc.x, npc.z)) {
+      const point = findCentralWallRecoveryPoint(
+        centralWallNavigation, npc.x, npc.z, targetX, targetZ,
+        (x, z) => canNPCMoveTo(npc, x, z) &&
+          isNPCNavigationPositionWalkable(npc, x, z) &&
+          Math.abs(getNPCGroundHeightAt(npc, x, z) - wallTopY) <= 0.1,
+      );
+      if (point) {
+        const previousX = npc.x;
+        const previousZ = npc.z;
+        npc.x = point.x;
+        npc.z = point.z;
+        syncNPCGroundHeight(npc);
+        updateNPCCollisionGridPosition(npc, previousX, previousZ);
+        invalidateNPCPathRequest(npc, targetX, targetZ);
+      }
+    }
+    if (!npc.navPathPending) {
+      invalidateNPCPathRequest(npc, targetX, targetZ);
+      npc.navPath.length = 0;
+      npc.stuckDetour = null;
+      npc.navPath = findNPCPath(npc, targetX, targetZ);
+      npc.navRetryTimer = 0.45;
+    }
+    resetNPCStuckTracking(npc);
+    return;
+  }
+  if (
+    isSegmentBlockedByLargeObstacle(
+      npc.x,
+      npc.z,
+      targetX,
+      targetZ,
+      navMeshObstacleBoxes,
+      npcCollisionRadius * npc.scale + npcObstaclePadding,
+      treeObstacles,
+    )
+  ) {
+    npc.navPath.length = 0;
+    npc.navPathPending = false;
+    npc.navPathRequestId = -1;
+    npc.navTargetX = targetX;
+    npc.navTargetZ = targetZ;
+    npc.navRetryTimer = 0;
+    npc.navBlockedTimer = 0;
+    npc.stuckDetour = null;
+    npc.moving = false;
+    npc.movementState = "idle";
+    resetNPCStuckTracking(npc);
+    return;
+  }
   if (
     npc.role === "civilian" ||
+    (
+      Number.isInteger(npc.nomadInvasionBatchId) &&
+      ["travel", "wait", "raid"].includes(npc.nomadInvasionMode)
+    ) ||
     (
       Number.isInteger(npc.banditCampId) &&
       (npc.banditCampMode === "camp" ||
@@ -16270,7 +18026,12 @@ function updateVisibleStuckFailsafe(npc, delta) {
   const attemptingMovement =
     gameStarted && npc.alive && npc.stuckFailsafeAttemptFrames > 0;
   if (npc.stuckFailsafeAttemptFrames > 0) npc.stuckFailsafeAttemptFrames -= 1;
-  if (!updateNPCStuckFailsafe(npc, delta, attemptingMovement)) return;
+  const centralWallPatrol =
+    !npc.homeCastleId && npc.wallSide >= 0 && npc.groundY >= wallTopY - 0.1;
+  if (!updateNPCStuckFailsafe(
+    npc, delta, attemptingMovement,
+    centralWallPatrol ? NPC_STUCK_MIN_MOVEMENT_DISTANCE : 0,
+  )) return;
   const targetX = npc.stuckFailsafeGoalX;
   const targetZ = npc.stuckFailsafeGoalZ;
   const isCentralCitadelNPC =
@@ -16282,7 +18043,7 @@ function updateVisibleStuckFailsafe(npc, delta) {
     npc,
     targetX,
     targetZ,
-    false,
+    centralWallPatrol,
     Infinity,
     isCentralCitadelNPC
       ? NPC_STUCK_FAILSAFE_RADII
@@ -16374,6 +18135,19 @@ function updateHandoffRecovery(npc, delta) {
 
   const recoveryTarget = getOffscreenCastleTarget(npc);
   if (
+    Number.isInteger(npc.nomadInvasionBatchId) &&
+    ["travel", "wait", "raid"].includes(npc.nomadInvasionMode)
+  ) {
+    npc.aiState = npc.nomadInvasionMode === "raid"
+      ? "village-raid"
+      : npc.nomadInvasionMode === "wait"
+        ? "nomad-invasion-wait"
+        : "nomad-invasion-travel";
+    npc.goalX = npc.nomadInvasionGoalX;
+    npc.goalZ = npc.nomadInvasionGoalZ;
+    npc.movementTargetX = npc.goalX;
+    npc.movementTargetZ = npc.goalZ;
+  } else if (
     Number.isInteger(npc.banditCampId) &&
     (npc.banditCampMode === "village-raid" ||
       npc.banditCampMode === "return")
@@ -16434,12 +18208,17 @@ function clampCitizenInteriorMovement(npc, previousX, previousZ) {
   );
 }
 
+const playerPushAngleOffsets = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, Math.PI];
+
 function pushNPCsFromPlayer(directionX, directionZ) {
+  const mounted = horseRiding.mounted;
+  const actorHeight = mounted ? HORSE_RIDER_COLLISION_HEIGHT : playerCollisionHeight;
+  const actorRadius = mounted ? HORSE_NPC_PUSH_RADIUS : playerCollisionRadius;
   for (const npc of npcCrowd) {
-    if (!npc.alive || !npc.renderActive || isRecruitmentOfficerSeated(npc)) continue;
+    if (!npc.alive || !npc.renderActive || npc.offscreenWakePending || isRecruitmentOfficerSeated(npc)) continue;
     const height = npcCollisionHeight * npc.scale;
     if (
-      npc.groundY >= player.position.y + playerCollisionHeight ||
+      npc.groundY >= player.position.y + actorHeight ||
       npc.groundY + height <= player.position.y
     ) {
       continue;
@@ -16448,16 +18227,22 @@ function pushNPCsFromPlayer(directionX, directionZ) {
     const dx = npc.x - player.position.x;
     const dz = npc.z - player.position.z;
     const distance = Math.hypot(dx, dz);
-    const minimumDistance = playerCollisionRadius + npcCollisionRadius * npc.scale;
+    const minimumDistance = actorRadius + npcCollisionRadius * npc.scale;
     if (distance >= minimumDistance) continue;
 
+    if (mounted && ((Number.isInteger(npc.fireSeatIndex) && npc.fireSeatIndex >= 0) || npc.aiState === "soldier-eat")) {
+      if (!releaseFireSeat(npc)) continue;
+      continue;
+    }
     const baseAngle = distance > 0.001
       ? Math.atan2(dz, dx)
       : Math.atan2(directionZ, directionX);
-    const pushDistance = minimumDistance - distance + 0.04;
-    const angleOffsets = [0, Math.PI / 4, -Math.PI / 4, Math.PI / 2, -Math.PI / 2, Math.PI];
-    for (const angleOffset of angleOffsets) {
+    for (const angleOffset of playerPushAngleOffsets) {
       const angle = baseAngle + angleOffset;
+      const projection = dx * Math.cos(angle) + dz * Math.sin(angle);
+      const pushDistance = mounted
+        ? -projection + Math.sqrt(projection * projection + (minimumDistance + 0.04) ** 2 - distance * distance)
+        : minimumDistance - distance + 0.04;
       const nextX = npc.x + Math.cos(angle) * pushDistance;
       const nextZ = npc.z + Math.sin(angle) * pushDistance;
       if (!canNPCMoveTo(npc, nextX, nextZ, true)) continue;
@@ -16470,6 +18255,11 @@ function pushNPCsFromPlayer(directionX, directionZ) {
       npc.heading = Math.atan2(-Math.cos(angle), -Math.sin(angle));
       npc.moving = true;
       npc.movementState = "walk";
+      if (mounted) {
+        npc.navPath.length = 0;
+        invalidateNPCPathRequest(npc);
+        npc.groundY = getNPCGroundHeightAt(npc, npc.x, npc.z);
+      }
       updateNPCCollisionGridPosition(npc, previousX, previousZ);
       break;
     }
@@ -16482,17 +18272,30 @@ function pushNPCsBlockingMove(npc, nextX, nextZ, directionX, directionZ) {
   const groundY = getNPCGroundHeightAt(npc, nextX, nextZ);
   const blockers = [];
 
-  forEachNearbyNPC(nextX, nextZ, moverRadius + npcCollisionRadius * 1.25, (other) => {
+  npcCollisionGrid.forEachNearby(
+    nextX,
+    nextZ,
+    moverRadius + Math.max(npcCollisionRadius * 1.25, HORSE_COLLISION_RADIUS),
+    (other) => {
     if (other === npc || !other.alive) return;
-    const otherHeight = npcCollisionHeight * other.scale;
+    const otherHeight = other.isNomadMount
+      ? HORSE_RIDER_COLLISION_HEIGHT
+      : npcCollisionHeight * other.scale;
     if (
       groundY + height <= other.groundY ||
       groundY >= other.groundY + otherHeight
     ) return;
     const distance = Math.hypot(nextX - other.x, nextZ - other.z);
-    const minimumDistance = moverRadius + npcCollisionRadius * other.scale;
+    const minimumDistance = moverRadius + (other.isNomadMount
+      ? HORSE_COLLISION_RADIUS
+      : npcCollisionRadius * other.scale);
     if (distance < minimumDistance) blockers.push({ other, distance, minimumDistance });
-  });
+    },
+  );
+  if (
+    npc.role === "bandit" &&
+    blockers.some(({ other }) => other.role === "civilian")
+  ) return false;
   if (
     npc.role === "civilian" &&
     blockers.every(({ other }) => other.role === "civilian")
@@ -16502,6 +18305,7 @@ function pushNPCsBlockingMove(npc, nextX, nextZ, directionX, directionZ) {
   if (
     blockers.length === 0 ||
     blockers.length > 2 ||
+    blockers.some(({ other }) => other.isNomadMount) ||
     blockers.some(({ other }) => isRecruitmentOfficerSeated(other))
   ) return false;
 
@@ -16558,7 +18362,7 @@ function pushNPCsBlockingMove(npc, nextX, nextZ, directionX, directionZ) {
 }
 
 function getNPCMovementSpeed(npc) {
-  return npc.speed * npcMovementSpeedMultiplier * getNPCSpeedMultiplier(npc);
+  return getNPCTravelSpeed(npc, npc.speed * npcMovementSpeedMultiplier);
 }
 
 function getNPCOffscreenMovementSpeed(npc) {
@@ -17078,7 +18882,20 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
   }
 
   npc.navRetryTimer = Math.max(0, npc.navRetryTimer - delta);
-  if (wallPatrolMovement) {
+  npc.proactiveDetourCooldown = Math.max(
+    0,
+    (npc.proactiveDetourCooldown ?? 0) - delta,
+  );
+  if (
+    centralWallPatrolMovement && npc.navPath.length > 0 &&
+    !isNPCNavigationStepWalkable(
+      npc, npc.x, npc.z, npc.navPath[0].x, npc.navPath[0].z,
+    )
+  ) {
+    npc.navPath.length = 0;
+    npc.navRetryTimer = 0;
+  }
+  if (outlyingWallPatrolMovement) {
     npc.navPath.length = 0;
     npc.navPathPending = false;
   }
@@ -17087,10 +18904,29 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
     npc.navTargetX = targetX;
     npc.navTargetZ = targetZ;
     npc.navRetryTimer = 0;
+    npc.proactiveDetourCooldown = 0;
     npc.navBlockedTimer = 0;
   }
+  let largeObstacleRoute = false;
+  if (npc.stuckDetour) {
+    largeObstacleRoute = isSegmentBlockedByLargeObstacle(
+      npc.x,
+      npc.z,
+      targetX,
+      targetZ,
+      navMeshObstacleBoxes,
+      npcCollisionRadius * npc.scale + npcObstaclePadding,
+      treeObstacles,
+    );
+  }
+  if (largeObstacleRoute && npc.stuckDetour) {
+    npc.stuckDetour = null;
+    npc.navRetryTimer = 0;
+  }
   const hadStuckDetour = Boolean(npc.stuckDetour);
-  const hasStuckDetour = updateNPCStuckDetour(npc, targetX, targetZ, delta);
+  let hasStuckDetour = largeObstacleRoute
+    ? false
+    : updateNPCStuckDetour(npc, targetX, targetZ, delta);
   if (hadStuckDetour && !hasStuckDetour) {
     npc.navPath.length = 0;
     npc.navRetryTimer = 0;
@@ -17128,12 +18964,49 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
           directProbeZ,
         )
       : false);
-  const needsPath = !directStepWalkable;
+  let needsPath = !directStepWalkable;
+  if (
+    needsPath &&
+    !hasStuckDetour &&
+    npc.navPath.length === 0 &&
+    distance > 1 &&
+    !wallPatrolMovement &&
+    !centralGateQueue &&
+    npc.proactiveDetourCooldown === 0
+  ) {
+    npc.proactiveDetourCooldown = 0.45;
+    largeObstacleRoute = isSegmentBlockedByLargeObstacle(
+      npc.x,
+      npc.z,
+      targetX,
+      targetZ,
+      navMeshObstacleBoxes,
+      npcCollisionRadius * npc.scale + npcObstaclePadding,
+      treeObstacles,
+    );
+    if (!largeObstacleRoute) {
+      const proactiveProbeX = npc.x + deltaX * directProbeRatio;
+      const proactiveProbeZ = npc.z + deltaZ * directProbeRatio;
+      if (!isNPCNavigationStepWalkable(
+        npc,
+        npc.x,
+        npc.z,
+        proactiveProbeX,
+        proactiveProbeZ,
+      )) {
+        hasStuckDetour = startNPCStuckDetour(npc, targetX, targetZ, (x, z) =>
+          canNPCMoveTo(npc, x, z) &&
+          isNPCNavigationStepWalkable(npc, npc.x, npc.z, x, z)
+        );
+        if (hasStuckDetour) needsPath = false;
+      }
+    }
+  }
   if (
     npc.navPath.length === 0 &&
     npc.navRetryTimer === 0 &&
     distance > 1 &&
-    !wallPatrolMovement &&
+    !outlyingWallPatrolMovement &&
     !centralGateQueue &&
     needsPath
   ) {
@@ -17145,7 +19018,8 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
   if (
     npc.navPath.length === 0 &&
     needsPath &&
-    (npc.navPathPending || npc.navRetryTimer > 0)
+    (npc.navPathPending || npc.navRetryTimer > 0) &&
+    centralGateQueue
   ) {
     npc.moving = false;
     npc.movementState = "idle";
@@ -17154,8 +19028,16 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
       npc.navPath.length = 0;
       npc.navPathPending = false;
       npc.navPathRequestId = -1;
+      npc.pendingNavStartX = null;
+      npc.pendingNavStartZ = null;
       npc.navRetryTimer = 0.6 + (npc.index % 4) * 0.08;
     }
+    return distance;
+  }
+  if (shouldHoldForNavigationPath(npc, needsPath)) {
+    npc.moving = false;
+    npc.movementState = "idle";
+    updateNPCStuckDetection(npc, targetX, targetZ, delta);
     return distance;
   }
   while (
@@ -17230,7 +19112,8 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
   let directionZ = moveZ / moveDistance;
   if (
     centralWallPatrolMovement &&
-    !wallPatrolNearTower
+    !wallPatrolNearTower &&
+    npc.navPath.length === 0
   ) {
     const rightX = -directionZ;
     const rightZ = directionX;
@@ -17314,32 +19197,33 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
   ) {
     npc.x = nextX;
     npc.z = nextZ;
-  } else if (canNPCMoveTo(npc, nextX, npc.z)) {
+  } else if (
+    Math.abs(nextX - npc.x) > 0.001 &&
+    canNPCMoveTo(npc, nextX, npc.z)
+  ) {
     npc.x = nextX;
-  } else if (canNPCMoveTo(npc, npc.x, nextZ)) {
+  } else if (
+    Math.abs(nextZ - npc.z) > 0.001 &&
+    canNPCMoveTo(npc, npc.x, nextZ)
+  ) {
     npc.z = nextZ;
   } else {
     let bestScore = -Infinity;
-    let bestPosition = null;
+    let bestX = 0;
+    let bestZ = 0;
+    let hasBestPosition = false;
     const preferredSide = npc.index % 2 === 0 ? 1 : -1;
-    const steeringAngles = [
-      preferredSide * Math.PI / 6,
-      -preferredSide * Math.PI / 6,
-      preferredSide * Math.PI / 3,
-      -preferredSide * Math.PI / 3,
-      preferredSide * Math.PI / 2,
-      -preferredSide * Math.PI / 2,
-    ];
-    for (
-      const angle of
-        wallPatrolNearTower || outlyingWallPatrolMovement
-          ? []
-          : movingOnSlope
-            ? []
-          : wallPatrolMovement
-            ? steeringAngles.slice(0, 6)
-            : steeringAngles
-    ) {
+    const steeringCount =
+      wallPatrolNearTower || outlyingWallPatrolMovement || movingOnSlope
+        ? 0
+        : 6;
+    for (let steeringIndex = 0; steeringIndex < steeringCount; steeringIndex += 1) {
+      const angleMagnitude =
+        Math.ceil((steeringIndex + 1) / 2) * Math.PI / 6;
+      const angle =
+        preferredSide *
+        (steeringIndex % 2 === 0 ? 1 : -1) *
+        angleMagnitude;
       const candidateX = THREE.MathUtils.clamp(
         npc.x + (directionX * Math.cos(angle) - directionZ * Math.sin(angle)) * step,
         -movementLimit,
@@ -17357,12 +19241,14 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
       const score = progress + sideClearance;
       if (score > bestScore) {
         bestScore = score;
-        bestPosition = { x: candidateX, z: candidateZ };
+        bestX = candidateX;
+        bestZ = candidateZ;
+        hasBestPosition = true;
       }
     }
-    if (bestPosition) {
-      npc.x = bestPosition.x;
-      npc.z = bestPosition.z;
+    if (hasBestPosition) {
+      npc.x = bestX;
+      npc.z = bestZ;
     } else {
       let giveWay = false;
       forEachNearbyNPC(npc.x, npc.z, npcCollisionRadius * 2.5 + 0.8, (other) => {
@@ -17859,11 +19745,7 @@ function findVisibleBanditForCitizen(citizen, range) {
     : 0;
   citizen.refugeBanditNearby = false;
   for (const bandit of banditNPCs) {
-    if (
-      !bandit.alive ||
-      getNPCFaction(bandit) !== "bandit" ||
-      bandit.occupationGarrison
-    ) continue;
+    if (!isCitizenBanditThreat(bandit, citizen, getNPCFaction(bandit))) continue;
     const distance = Math.hypot(
       bandit.x - citizen.x,
       bandit.z - citizen.z,
@@ -17889,10 +19771,29 @@ function findVisibleBanditForCitizen(citizen, range) {
   return nearest;
 }
 
-function updateCitizenRefuge(npc, threat, threatIsHostile, delta) {
+function findVisibleCentralRefugeEnemy(citizen, range) {
+  for (const candidate of npcCrowd) {
+    if (!isCentralRefugeEnemy(candidate, getNPCFaction(candidate)) ||
+        !isPhysicallyInsideCity(candidate)) continue;
+    const distance = Math.hypot(
+      candidate.x - citizen.x,
+      candidate.groundY - citizen.groundY,
+      candidate.z - citizen.z,
+    );
+    if (distance <= getNPCTargetVisionRange(citizen, candidate, range) &&
+        hasRangedLineOfSight(citizen, candidate)) return candidate;
+  }
+  return null;
+}
+
+function updateCitizenRefuge(npc, threat, threatIsHostile, delta, castleEnemy = null) {
+  const startsNomadRefuge =
+    threatIsHostile && getNPCFaction(threat) === "nomad-bandit" &&
+    !npc.homeCastleId && npc.profession === "citizen" &&
+    Number.isInteger(npc.villageWorkPointIndex);
   if (
     npc.role !== "civilian" ||
-    getNPCRefugeCastleId(npc) !== "central" ||
+    (getNPCRefugeCastleId(npc) !== "central" && !startsNomadRefuge) ||
     (!npc.refugeState &&
       (npc.profession !== "citizen" || !Number.isInteger(npc.villageWorkPointIndex)))
   ) return false;
@@ -17905,6 +19806,68 @@ function updateCitizenRefuge(npc, threat, threatIsHostile, delta) {
   }
 
   npc.refugeCastleId = "central";
+  if (inside && threatIsHostile && npc.refugeState !== "outside") {
+    npc.refugeState = "shelter";
+    npc.refugeSafeTimer = 0;
+    return false;
+  }
+  if (npc.profession === "citizen" && npc.refugeState !== "outside" && castleEnemy &&
+      (npc.refugeState === "flee" || startsNomadRefuge)) {
+    npc.refugeState = "outside";
+    npc.refugeEscapeGoalReady = false;
+    npc.refugeEscapeRetry = 0;
+    npc.refugeEscapeWarning = false;
+    centralRefugeAreaUnsafe = true;
+    npc.navPath.length = 0;
+    invalidateNPCPathRequest(npc, npc.x, npc.z);
+  }
+  if (npc.refugeState === "outside") {
+    if (!centralRefugeAreaUnsafe) {
+      npc.refugeState = null;
+      npc.refugeEscapeGoalReady = false;
+      npc.refugeSafeTimer = 0;
+      npc.fleeTargetIndex = -1;
+      npc.targetIndex = -1;
+      npc.aiState = "travel-village";
+      npc.commutePhase = "village";
+      npc.taskPhase = "travel";
+      const entry = getCitizenVillageEntryPoint(npc);
+      npc.goalX = entry.x;
+      npc.goalZ = entry.z;
+      npc.navPath.length = 0;
+      invalidateNPCPathRequest(npc, entry.x, entry.z);
+      return true;
+    }
+    npc.aiState = "flee";
+    npc.refugeEscapeRetry = Math.max(0, (npc.refugeEscapeRetry ?? 0) - delta);
+    if (!npc.refugeEscapeGoalReady && npc.refugeEscapeRetry <= 0) {
+      if (chooseCitizenEscapePoint(
+        villageWorkPoints, wallEdge + 45, worldHalfExtent, random,
+        (x, z) => isNPCNavigationPositionWalkable(npc, x, z, false),
+        citizenEscapePoint,
+      )) {
+        npc.goalX = citizenEscapePoint.x;
+        npc.goalZ = citizenEscapePoint.z;
+        npc.refugeEscapeGoalReady = true;
+        npc.refugeEscapeWarning = false;
+        npc.navPath.length = 0;
+        invalidateNPCPathRequest(npc, npc.goalX, npc.goalZ);
+      } else {
+        npc.refugeEscapeRetry = 1;
+        if (!npc.refugeEscapeWarning) {
+          console.warn("Citizen could not find a walkable outside refuge.", npc.index);
+          npc.refugeEscapeWarning = true;
+        }
+      }
+    }
+    if (npc.refugeEscapeGoalReady) {
+      moveNPCTo(npc, npc.goalX, npc.goalZ, delta, 0.75);
+    } else {
+      npc.moving = false;
+      npc.movementState = "idle";
+    }
+    return true;
+  }
   if (threatIsHostile) {
     npc.fleeTargetIndex = threat.index;
     npc.targetIndex = threat.index;
@@ -18147,15 +20110,36 @@ function findVisibleArmedEnemy(
   excludedIndex = -1,
 ) {
   if (!isArmedNPC(npc)) return null;
+  const canStartVillageHunt =
+    npc.role === "bandit" &&
+    !npc.occupationGarrison &&
+    !npc.targetCastleId &&
+    (npc.faction == null ||
+      npc.faction === "bandit" ||
+      npc.faction === "nomad-bandit");
+  const checkingVillageHunt = canStartVillageHunt &&
+    (npc.villageHuntActive ||
+      isWithinVillageRaidArea(npc, villageWorkPoints));
+  const villageHuntActive = checkingVillageHunt &&
+    hasLivingVillageCivilian(npcCrowd, villageWorkPoints);
+  if (checkingVillageHunt) npc.villageHuntActive = villageHuntActive;
+  const suppressVillageCitizenPursuit =
+    checkingVillageHunt && !villageHuntActive;
   const outlyingCastle = outlyingCastleId
     ? outlyingCastlesById.get(outlyingCastleId)
     : null;
   let nearest = null;
   let nearestDistance = Infinity;
   let nearestInside = false;
+  let nearestVillageCitizen = null;
+  let nearestVillageCitizenDistance = Infinity;
   const considerCandidate = (candidate) => {
     if (
       candidate.index === excludedIndex ||
+      (
+        suppressVillageCitizenPursuit &&
+        isBanditCitizenTarget(npc, candidate)
+      ) ||
       !canNPCFightTarget(npc, candidate) ||
       (
         exteriorGroundOnly &&
@@ -18180,11 +20164,26 @@ function findVisibleArmedEnemy(
       (nearestInside && !candidateInside) ||
       (nearestInside === candidateInside && distance >= nearestDistance)
     ) return;
-    const visionRange = getNPCTargetVisionRange(npc, candidate, baseRange);
+    const villageCitizenTarget =
+      villageHuntActive &&
+      isBanditVillageHuntTarget(npc, candidate, villageWorkPoints);
+    const visionRange = villageCitizenTarget
+      ? Math.max(
+          getNPCTargetVisionRange(npc, candidate, baseRange),
+          2 * VILLAGE_RAID_RADIUS,
+        )
+      : getNPCTargetVisionRange(npc, candidate, baseRange);
     if (
       distance > visionRange ||
       !hasRangedLineOfSight(npc, candidate)
     ) return;
+    if (villageCitizenTarget) {
+      if (distance < nearestVillageCitizenDistance) {
+        nearestVillageCitizen = candidate;
+        nearestVillageCitizenDistance = distance;
+      }
+      return;
+    }
     nearest = candidate;
     nearestDistance = distance;
     nearestInside = candidateInside;
@@ -18192,11 +20191,17 @@ function findVisibleArmedEnemy(
   forEachNearbyNPC(
     npc.x,
     npc.z,
-    baseRange + illuminatedVisibilityRange,
+    Math.max(
+      baseRange + illuminatedVisibilityRange,
+      villageHuntActive ? 2 * VILLAGE_RAID_RADIUS : 0,
+    ),
     considerCandidate,
   );
-  if (gameStarted) considerCandidate(playerCombatant);
-  return nearest;
+  if (gameStarted) {
+    considerCandidate(playerCombatant);
+    if (horseRiding.mounted && lordHorseLifecycle.alive) considerCandidate(lordHorseCombatant);
+  }
+  return nearest ?? nearestVillageCitizen;
 }
 
 function isExteriorGroundCombatant(npc) {
@@ -18714,10 +20719,11 @@ function chooseInteriorCitizenWander(npc) {
 }
 
 function npcCommutesOutsideCity(npc) {
-  return npc.refugeState === "flee" ||
+  return npc.refugeState === "flee" || npc.refugeState === "outside" ||
     (npc.profession === "citizen" && npc.role === "civilian" &&
     (npc.aiState === "travel-village" ||
       npc.aiState === "village-wander" ||
+      npc.aiState === "village-work" ||
       npc.aiState === "travel-castle" ||
       npc.aiState === "gate-closed-return" ||
       (npc.aiState === "flee" && !isPhysicallyInsideCity(npc))));
@@ -18779,6 +20785,16 @@ function getCitizenVillageDoorPoint(npc, forwardOffset = 0) {
   };
 }
 
+function beginVillageHouseExit(npc) {
+  const entry = getCitizenVillageEntryPoint(npc);
+  npc.aiState = "village-wander";
+  npc.taskPhase = "exit-house";
+  npc.goalX = entry.x;
+  npc.goalZ = entry.z;
+  npc.navPath.length = 0;
+  invalidateNPCPathRequest(npc, entry.x, entry.z);
+}
+
 function beginCastleCommute(npc) {
   npc.commutePhase = "exit-house";
   const lane = getCitizenGateLane(npc);
@@ -18820,6 +20836,12 @@ function chooseVillageCitizenWander(npc) {
     );
     if (
       separated &&
+      !isVillageHousePosition(
+        goalX,
+        goalZ,
+        villageWorkPoints,
+        npcCollisionRadius * npc.scale + npcObstaclePadding,
+      ) &&
       isNPCNavigationPositionWalkable(npc, goalX, goalZ)
     ) {
       selectedGoal = { x: goalX, z: goalZ };
@@ -18839,16 +20861,47 @@ function chooseVillageCitizenWander(npc) {
     !Number.isFinite(npc.villageWanderRemaining) ||
     npc.villageWanderRemaining <= 0
   ) {
-    npc.villageWanderRemaining = 12 + random() * 12;
+    npc.villageWanderRemaining = 48 + random() * 24;
   }
   invalidateNPCPathRequest(npc, npc.goalX, npc.goalZ);
   npc.navPath.length = 0;
   setNPCThought(npc, "沿村莊道路走走，看看其他住戶在忙些什麼。", 2.8);
 }
 
+function startCitizenVillageWork(npc) {
+  const plan = createCitizenVillageWorkPlan(
+    npc.index,
+    npc.villageWorkCycle,
+    villageWorkSitesForOffscreen,
+  );
+  npc.villageWorkCycle = plan.cycle;
+  npc.villageWorkType = plan.type;
+  npc.villageWorkPhase = plan.phase;
+  npc.villageWorkDestinationX = plan.destinationX ?? 0;
+  npc.villageWorkDestinationZ = plan.destinationZ ?? 0;
+  npc.villageWorkHeading = plan.heading;
+  npc.villageWorkDestinationHeading = plan.destinationHeading ?? plan.heading;
+  npc.aiState = "village-work";
+  npc.taskPhase = "travel";
+  npc.taskTimer = 0;
+  npc.moving = false;
+  npc.movementState = "idle";
+  npc.goalX = plan.targetX;
+  npc.goalZ = plan.targetZ;
+  invalidateNPCPathRequest(npc, plan.targetX, plan.targetZ);
+  npc.navPath.length = 0;
+  setNPCThought(
+    npc,
+    getCitizenVillageWorkThought(plan.type, plan.phase),
+    3.2,
+  );
+}
+
 function invalidateNPCPathRequest(npc, targetX = npc.goalX, targetZ = npc.goalZ) {
   npc.navPathPending = false;
   npc.navPathRequestId = -1;
+  npc.pendingNavStartX = null;
+  npc.pendingNavStartZ = null;
   npc.pendingNavTargetX = targetX;
   npc.pendingNavTargetZ = targetZ;
   npc.navTargetX = targetX;
@@ -19000,7 +21053,105 @@ function updateCitizenCommute(npc, delta) {
     return true;
   }
 
+  if (npc.aiState === "village-work") {
+    npc.villageWanderRemaining = Math.max(
+      0,
+      (npc.villageWanderRemaining || 0) - delta,
+    );
+    if (npc.taskPhase === "travel") {
+      const sackPickup =
+        npc.villageWorkType === "sack" && npc.villageWorkPhase === "pickup";
+      const arrivalDistance = sackPickup
+        ? CITIZEN_SACK_PICKUP_ARRIVAL_DISTANCE
+        : 0.7;
+      const distance = moveNPCTo(npc, npc.goalX, npc.goalZ, delta, arrivalDistance - 0.05);
+      if (distance <= arrivalDistance) {
+        npc.taskPhase = "act";
+        npc.taskTimer = npc.villageWorkType === "sack"
+          ? npc.villageWorkPhase === "pickup"
+            ? CITIZEN_VILLAGE_WORK_DURATION.sackPickup
+            : CITIZEN_VILLAGE_WORK_DURATION.sackDelivery
+          : CITIZEN_VILLAGE_WORK_DURATION[npc.villageWorkType];
+        npc.heading = turnTowardCitizenVillageWork(
+          npc.heading,
+          npc.villageWorkHeading,
+          delta,
+        );
+        npc.moving = false;
+        npc.movementState = "idle";
+        npc.navPath.length = 0;
+        npc.navRetryTimer = 0;
+        setNPCThought(
+          npc,
+          getCitizenVillageWorkThought(
+            npc.villageWorkType,
+            npc.villageWorkType === "sack" &&
+              npc.villageWorkPhase === "deliver"
+              ? "deliver"
+              : "act",
+          ),
+          3.2,
+        );
+      }
+      return true;
+    }
+
+    npc.moving = false;
+    npc.movementState = "idle";
+    npc.heading = turnTowardCitizenVillageWork(
+      npc.heading,
+      npc.villageWorkHeading,
+      delta,
+    );
+    npc.taskTimer = Math.max(0, npc.taskTimer - delta);
+    if (npc.taskTimer > 0) return true;
+    if (
+      npc.villageWorkType === "sack" &&
+      npc.villageWorkPhase === "pickup"
+    ) {
+      npc.villageWorkPhase = "deliver";
+      npc.villageWorkHeading = npc.villageWorkDestinationHeading;
+      npc.taskPhase = "travel";
+      npc.goalX = npc.villageWorkDestinationX;
+      npc.goalZ = npc.villageWorkDestinationZ;
+      invalidateNPCPathRequest(npc, npc.goalX, npc.goalZ);
+      npc.navPath.length = 0;
+      setNPCThought(
+        npc,
+        getCitizenVillageWorkThought("sack", "deliver"),
+        3.2,
+      );
+      return true;
+    }
+
+    npc.villageWorkType = null;
+    npc.villageWorkPhase = null;
+    if (npc.villageWanderRemaining <= 0) {
+      beginCastleCommute(npc);
+    } else {
+      npc.aiState = "village-wander";
+      npc.taskPhase = "rest";
+      npc.taskTimer = 2 + random() * 2;
+      npc.goalX = npc.x;
+      npc.goalZ = npc.z;
+      setNPCThought(npc, "工作先告一段落，歇口氣再接著忙。", 2.8);
+    }
+    return true;
+  }
+
   if (npc.aiState === "village-wander") {
+    if (npc.taskPhase === "exit-house") {
+      const distance = moveNPCTo(npc, npc.goalX, npc.goalZ, delta, 0.25);
+      if (distance <= 0.3) {
+        npc.taskPhase = "rest";
+        npc.taskTimer = Math.max(2, npc.taskTimer || 0);
+        npc.moving = false;
+        npc.movementState = "idle";
+        npc.navPath.length = 0;
+        npc.navRetryTimer = 0;
+      }
+      return true;
+    }
     if (npc.taskPhase === "travel") {
       const distance = moveNPCTo(
         npc,
@@ -19030,8 +21181,7 @@ function updateCitizenCommute(npc, delta) {
       if (npc.villageWanderRemaining <= 0) {
         beginCastleCommute(npc);
       } else {
-        chooseVillageCitizenWander(npc);
-        npc.taskTimer = 0;
+        startCitizenVillageWork(npc);
       }
     }
     return true;
@@ -19058,7 +21208,11 @@ function updateCitizenCommute(npc, delta) {
         npc.z - getCitizenVillagePoint(npc).z,
       ) <= 1.2;
     if (arrivedAtVillage) {
-      chooseVillageCitizenWander(npc);
+      npc.villageWanderRemaining = Math.max(
+        48,
+        npc.villageWanderRemaining || 0,
+      );
+      beginVillageHouseExit(npc);
     }
     return true;
   }
@@ -19671,16 +21825,36 @@ function isOutdoorPatrolPosition(npc, x, z) {
 }
 
 function updateSoloSoldierPatrol(npc, delta) {
-  npc.patrolCooldownTimer = Math.max(
-    0,
-    (npc.patrolCooldownTimer || 0) - delta,
-  );
+  const nomadOccupation = isNomadOccupationGroundPatrol(npc);
+  const centralNomad = nomadOccupation && !npc.homeCastleId;
+  if (holdNomadOccupationPatrol(npc, delta)) {
+    resetNPCStuckTracking(npc);
+    return;
+  }
+  if (centralNomad && npc.patrolCooldownTimer < 0) {
+    npc.patrolCooldownTimer = Math.min(0, npc.patrolCooldownTimer + delta);
+    npc.moving = false;
+    return;
+  }
+  if (!nomadOccupation) {
+    npc.patrolCooldownTimer = Math.max(
+      0,
+      (npc.patrolCooldownTimer || 0) - delta,
+    );
+  }
   const distance = Math.hypot(npc.goalX - npc.x, npc.goalZ - npc.z);
+  if (nomadOccupation && npc.patrolCooldownTimer > 0 && distance <= 0.5) {
+    startNomadOccupationPatrolPause(npc, random());
+    npc.patrolCooldownTimer = 0;
+    npc.navPath.length = 0;
+    resetNPCStuckTracking(npc);
+    return;
+  }
   if (
     npc.patrolCooldownTimer <= 0 ||
     !Number.isFinite(distance) ||
     (distance > 0 && (
-      distance < 0.8 ||
+      (!nomadOccupation && distance < 0.8) ||
       hitsPatrolBuilding(
         centralPatrolBuildingBoxes, npc.goalX, npc.goalZ,
         npcCollisionRadius * npc.scale + npcObstaclePadding,
@@ -19692,7 +21866,13 @@ function updateSoloSoldierPatrol(npc, delta) {
       chooseSoldierPatrolWaypoint(npc, npc.x, npc.z, 1, 2, 8);
     npc.goalX = nextGoal?.x ?? npc.x;
     npc.goalZ = nextGoal?.z ?? npc.z;
-    npc.patrolCooldownTimer = nextGoal ? 8 + random() * 6 : 1;
+    npc.patrolCooldownTimer = nextGoal ? 8 + random() * 6 : centralNomad ? -1 : 1;
+    if (centralNomad && !nextGoal && !npc.patrolGoalWarning) {
+      console.warn("Central nomad patrol could not find a walkable waypoint", npc.index);
+      npc.patrolGoalWarning = true;
+    } else if (centralNomad && nextGoal) {
+      npc.patrolGoalWarning = false;
+    }
     npc.navPath.length = 0;
     npc.navPathPending = false;
     npc.navPathRequestId = -1;
@@ -19809,6 +21989,7 @@ function formIdleSoldierPatrol() {
       !npc.testSpawnAnchor &&
       npc.profession !== "recruiter" &&
       isCastleDefender(npc) &&
+      !isNomadOccupationGroundPatrol(npc) &&
       (npc.aiState === "guard" || npc.aiState === "solo-patrol") &&
       npc.patrolSquadId < 0 &&
       npc.patrolCooldownTimer <= 0 &&
@@ -19922,7 +22103,8 @@ function updateSoldierPatrolPlanner(delta) {
     if (
       !npc.alive ||
       !npc.renderActive ||
-      !isCastleDefender(npc)
+      !isCastleDefender(npc) ||
+      isNomadOccupationGroundPatrol(npc)
     ) continue;
     npc.patrolCooldownTimer = Math.max(0, (npc.patrolCooldownTimer || 0) - delta);
   }
@@ -20074,7 +22256,7 @@ function areOpposingFactions(attacker, target) {
   return (
     attackerFaction !== "civilian" &&
     targetFaction !== "civilian" &&
-    attackerFaction !== targetFaction
+    !areAlliedFactions(attackerFaction, targetFaction)
   );
 }
 
@@ -20123,16 +22305,23 @@ function renderNPCProjectile(projectileIndex, projectile) {
   );
 }
 
+function getNPCProjectileHeading(shooter, target) {
+  return shooter.nomadBandit && shooter.mount?.phase === "mounted" &&
+    shooter.weaponType === 3
+    ? Math.atan2(-(target.x - shooter.x), -(target.z - shooter.z))
+    : shooter.heading;
+}
+
 function getNPCProjectileAim(shooter, target) {
   const cacheKey = [
     shooter.weaponType,
     target.index,
     Math.round(shooter.x * 2),
-    Math.round(shooter.groundY * 2),
+    Math.round((shooter.groundY + getNomadRiderHeightOffset(shooter)) * 2),
     Math.round(shooter.z * 2),
-    Math.round(shooter.heading * 20),
+    Math.round(getNPCProjectileHeading(shooter, target) * 20),
     Math.round(target.x * 2),
-    Math.round(target.groundY * 2),
+    Math.round(getNomadAttackAimHeight(shooter, target) * 2),
     Math.round(target.z * 2),
     shooter.rangedLeadTarget && target.moving ? 1 : 0,
     shooter.rangedLeadTarget && target.moving ? Math.round(target.motionVelocityX * 4) : 0,
@@ -20141,16 +22330,17 @@ function getNPCProjectileAim(shooter, target) {
   const cache = shooter.projectileTrajectoryCache ??= new Map();
   const cached = cache.get(cacheKey);
   if (cached?.expiresAt > elapsed) return cached.aim;
-  const forwardX = -Math.sin(shooter.heading);
-  const forwardZ = -Math.cos(shooter.heading);
+  const heading = getNPCProjectileHeading(shooter, target);
+  const forwardX = -Math.sin(heading);
+  const forwardZ = -Math.cos(heading);
   const origin = {
     x: shooter.x + forwardX * 0.55,
-    y: shooter.groundY + 1.16,
+    y: shooter.groundY + getNomadRiderHeightOffset(shooter) + 1.16,
     z: shooter.z + forwardZ * 0.55,
   };
   const velocity = calculateProjectileVelocity(
     origin,
-    { x: target.x, y: target.groundY + 0.82, z: target.z },
+    { x: target.x, y: getNomadAttackAimHeight(shooter, target), z: target.z },
     {
       x: shooter.rangedLeadTarget && target.moving ? target.motionVelocityX : 0,
       z: shooter.rangedLeadTarget && target.moving ? target.motionVelocityZ : 0,
@@ -20178,11 +22368,11 @@ function hasClearProjectileTrajectory(shooter, target) {
     shooter.weaponType,
     target.index,
     Math.round(shooter.x * 2),
-    Math.round(shooter.groundY * 2),
+    Math.round((shooter.groundY + getNomadRiderHeightOffset(shooter)) * 2),
     Math.round(shooter.z * 2),
-    Math.round(shooter.heading * 20),
+    Math.round(getNPCProjectileHeading(shooter, target) * 20),
     Math.round(target.x * 2),
-    Math.round(target.groundY * 2),
+    Math.round(getNomadAttackAimHeight(shooter, target) * 2),
     Math.round(target.z * 2),
     shooter.rangedLeadTarget && target.moving ? 1 : 0,
     shooter.rangedLeadTarget && target.moving ? Math.round(target.motionVelocityX * 4) : 0,
@@ -20203,8 +22393,8 @@ function hasClearProjectileTrajectory(shooter, target) {
     target.homeCastleId &&
     target.garrisonLevel === "wall" &&
     isCourtyardStructureBlockingLine(
-      shooter.x, shooter.groundY + 1.16, shooter.z,
-      target.x, target.groundY + 0.82, target.z,
+      shooter.x, shooter.groundY + getNomadRiderHeightOffset(shooter) + 1.16, shooter.z,
+      target.x, getNomadAttackAimHeight(shooter, target), target.z,
     )
   ) {
     const entry = shooter.projectileTrajectoryCache?.get(cacheKey);
@@ -20241,7 +22431,7 @@ function prepareProjectileGuard(projectile, shooter, target) {
   projectile.guardTargetIndex = -1;
   projectile.guardResult = null;
   if (!target || target.isPlayer || !target.renderActive || target.offscreenWakePending ||
-      target.weaponType !== 0 || !target.carriesShield) return;
+      !hasRangedShieldGuard(target)) return;
   projectile.guardTargetIndex = target.index;
   projectile.guardTargetGeneration = target.generation ?? 0;
   projectile.guardResult = false;
@@ -20279,7 +22469,8 @@ function findPlayerProjectileGuardTarget(projectile) {
       Math.hypot(endX - startX, endY - startY, endZ - startZ),
     )) return null;
     if (target) {
-      return canPlayerAttackNPC(target, getNPCFaction(target)) ? target : null;
+      return !playerGuardPredictionHit.hitMount &&
+        canPlayerAttackNPC(target, getNPCFaction(target)) ? target : null;
     }
     startX = endX;
     startY = endY;
@@ -20299,10 +22490,10 @@ function launchNPCProjectile(shooter, target) {
     !gatePiercing &&
     isCourtyardStructureBlockingLine(
       shooter.x,
-      shooter.groundY + 1.16,
+      shooter.groundY + getNomadRiderHeightOffset(shooter) + 1.16,
       shooter.z,
       target.x,
-      target.groundY + 0.82,
+      getNomadAttackAimHeight(shooter, target),
       target.z,
     )
   ) {
@@ -20321,10 +22512,17 @@ function launchNPCProjectile(shooter, target) {
   projectile.velocityY = velocity.y;
   projectile.velocityZ = velocity.z;
   projectile.gravity = shooter.weaponType === 2 ? 0 : projectileGravity;
-  prepareProjectileGuard(projectile, shooter, target);
+  if (shouldAttackNomadMount(shooter, target)) {
+    projectile.guardTargetIndex = -1;
+    projectile.guardResult = null;
+  } else {
+    prepareProjectileGuard(projectile, shooter, target);
+  }
   projectile.direction.set(velocity.x, velocity.y, velocity.z).normalize();
   projectile.shooterIndex = shooter.index;
   projectile.targetIndex = target.index;
+  projectile.targetGeneration = target.generation ?? 0;
+  projectile.kind = shooter.weaponType === 2 ? "bolt" : "arrow";
   projectile.damage = getNPCAttackDamage(shooter);
   projectile.gatePiercing = gatePiercing;
   projectile.age = 0;
@@ -20419,7 +22617,11 @@ function startCitizenRefugeAfterHit(npc, includeVillageResidents = true) {
     npc.role === "civilian" &&
     npc.profession === "citizen" &&
     Number.isInteger(npc.villageWorkPointIndex);
-  if (!villageResident || !includeVillageResidents) {
+  if (
+    !villageResident ||
+    !includeVillageResidents ||
+    !isWithinVillageRaidArea(npc, villageWorkPoints)
+  ) {
     startCitizenRefuge(npc);
     return;
   }
@@ -20429,7 +22631,8 @@ function startCitizenRefugeAfterHit(npc, includeVillageResidents = true) {
       (Number.isFinite(resident.health) && resident.health <= 0) ||
       resident.role !== "civilian" ||
       resident.profession !== "citizen" ||
-      !Number.isInteger(resident.villageWorkPointIndex)
+      !Number.isInteger(resident.villageWorkPointIndex) ||
+      isPhysicallyInsideCity(resident)
     ) continue;
     startCitizenRefuge(resident);
   }
@@ -20450,6 +22653,7 @@ function startCitizenRefuge(npc) {
     });
     return;
   }
+  if (npc.refugeState === "outside") return;
   const beganRefuge = !npc.refugeState || npc.refugeState === "shelter";
   if (beganRefuge && npc.aiState !== "flee") {
     npc.fleeSpeedMultiplier = chooseCivilianFleeMultiplier(random());
@@ -20533,6 +22737,10 @@ function resolveCombatHit(
   preparedGuard = null, sourceX = attacker.x, sourceZ = attacker.z,
 ) {
   if (!target?.alive) return;
+  if (target.isLordHorse) {
+    applyNPCDamage(attacker, target, damage, spawnEffects, projectileHit);
+    return;
+  }
   if (target.isPlayer) {
     const blocked = !projectileHit && isPlayerGuarding() &&
       isGuardThreatInFront(target, sourceX, sourceZ);
@@ -20541,7 +22749,7 @@ function resolveCombatHit(
   }
   const eligibleWeapon = (target.role === "soldier" || target.role === "bandit") &&
     (target.weaponType === 0 || target.weaponType === 1) &&
-    (!projectileHit || (target.weaponType === 0 && target.carriesShield));
+    (!projectileHit || hasRangedShieldGuard(target));
   if (!eligibleWeapon) {
     applyNPCDamage(attacker, target, damage, spawnEffects, projectileHit);
     return;
@@ -20624,7 +22832,35 @@ function updatePlayerHealthRegeneration(delta) {
   playerHealthBar.value = playerCombatant.health;
 }
 
+function getNomadMountEscapeGoal(rider, attacker) {
+  let directionX = Number.isFinite(attacker?.x)
+    ? rider.x - attacker.x
+    : -Math.sin(rider.heading);
+  let directionZ = Number.isFinite(attacker?.z)
+    ? rider.z - attacker.z
+    : -Math.cos(rider.heading);
+  let length = Math.hypot(directionX, directionZ);
+  if (length < 0.001) {
+    directionX = -Math.sin(rider.heading);
+    directionZ = -Math.cos(rider.heading);
+    length = Math.hypot(directionX, directionZ) || 1;
+  }
+  let goalX = THREE.MathUtils.clamp(rider.x + directionX / length * 36, -980, 980);
+  let goalZ = THREE.MathUtils.clamp(rider.z + directionZ / length * 36, -980, 980);
+  if (Math.hypot(goalX - rider.x, goalZ - rider.z) < 12) {
+    goalX = THREE.MathUtils.clamp(rider.x - directionX / length * 36, -980, 980);
+    goalZ = THREE.MathUtils.clamp(rider.z - directionZ / length * 36, -980, 980);
+  }
+  return { x: goalX, z: goalZ };
+}
+
 function applyNPCDamage(attacker, target, damage, spawnEffects = true, projectileHit = false, blocked = false) {
+  if (target.isLordHorse) {
+    if (!target.alive || target.invulnerable || !areOpposingFactions(attacker, target)) return;
+    if (spawnEffects) spawnBloodEffect(attacker, target);
+    lordHorseLifecycle.damage(damage);
+    return;
+  }
   if (target.isPlayer) {
     if (!canAttackPlayer(attacker, getNPCFaction(attacker), target)) {
       if (
@@ -20703,11 +22939,19 @@ function applyNPCDamage(attacker, target, damage, spawnEffects = true, projectil
   if (target.role === "civilian") startCitizenRefugeAfterHit(target);
   if (target.health > 0) return;
 
+  const wasAlive = target.alive;
   target.alive = false;
-  if (target.profession === "recruiter") {
-    recruitmentRespawnState.remaining = 300;
-    recruitmentRespawnState.inBattle = false;
-    recruitmentRespawnLastTime = document.hidden ? null : performance.now();
+  if (target.mount) {
+    if (target.nomadBandit && target.mount.phase === "mounted") {
+      const escapeGoal = getNomadMountEscapeGoal(target, attacker);
+      nomadMountCorpses.release(target, escapeGoal.x, escapeGoal.z);
+    } else {
+      releaseNomadMount(target.mount);
+    }
+  }
+  if (wasAlive && (target.profession === "artisan" || target.profession === "chef" ||
+      target.profession === "recruiter")) {
+    handleSpecialistDeath(target);
   }
   target.refugeAfterHitPending = false;
   target.aiState = "dead";
@@ -20797,6 +23041,19 @@ function applyNPCDamage(attacker, target, damage, spawnEffects = true, projectil
   syncOffscreenNPCWorld();
 }
 
+function handleSpecialistDeath(npc) {
+  const message = getSpecialistDeathMessage(npc);
+  if (!message) return;
+  if (npc.profession === "recruiter") {
+    recruitmentRespawnState.remaining = RECRUITMENT_OFFICER_RESPAWN_SECONDS;
+    recruitmentRespawnState.inBattle = false;
+    recruitmentRespawnLastTime = document.hidden ? null : performance.now();
+  } else {
+    scheduleSpecialistRespawn(npc, performance.now() / 1000);
+  }
+  toastController.enqueue(message);
+}
+
 function isProjectileSegmentBlocked(startX, startY, startZ, endX, endY, endZ, gatePiercing, segmentLength, includeEnd = false) {
   const previousGround = getSurfaceHeight(startX, startZ);
   const currentGround = getSurfaceHeight(endX, endZ);
@@ -20818,6 +23075,31 @@ function isProjectileSegmentBlocked(startX, startY, startZ, endX, endY, endZ, ga
     isRangedLineBlocked(startX, startY, startZ, endX, endY, endZ, null, includeEnd) ||
     isCourtyardStructureBlockingLine(startX, startY, startZ, endX, endY, endZ, includeEnd)
   ));
+}
+
+function damageNomadMountedHorse(attacker, rider, damage) {
+  if (rider.mount?.phase !== "mounted") return;
+  if (damage >= rider.mount.health) {
+    nomadMountCorpses.add(rider, damage, corpseLifetime);
+    if (rider.nomadHorseVisible) {
+      nomadHorseInstances.hide(rider.index);
+      rider.nomadHorseVisible = false;
+    }
+  } else {
+    damageNomadMount(rider.mount, damage, corpseLifetime);
+  }
+  spawnBloodEffect(attacker, rider);
+  if (!rider.renderActive && npcOffscreenWorker) {
+    npcOffscreenWorker.postMessage({
+      type: "sync-states",
+      states: [{
+        index: rider.index,
+        generation: rider.generation ?? 0,
+        mount: rider.mount,
+        mountDetached: rider.mountDetached,
+      }],
+    });
+  }
 }
 
 function updateNPCProjectiles(delta) {
@@ -20842,7 +23124,17 @@ function updateNPCProjectiles(delta) {
     let target = playerBolt
       ? findPlayerBoltHit(npcCollisionGrid, projectile, previousX, previousY, previousZ, playerBoltHit)
       : getNPCCombatTarget(projectile.targetIndex);
-    if (playerBolt && target) {
+    const validTarget = playerBolt
+      ? target && canPlayerAttackNPC(target, getNPCFaction(target))
+      : shooter && target && target.alive &&
+        (projectile.targetGeneration ?? 0) === (target.generation ?? 0) &&
+        areOpposingFactions(shooter, target);
+    const nomadTarget = !playerBolt && target?.nomadBandit &&
+      target.mount?.phase === "mounted";
+    const targetHit = nomadTarget && validTarget
+      ? findNPCTargetBoltHit(target, projectile, previousX, previousY, previousZ, playerBoltHit)
+      : null;
+    if ((playerBolt && target) || targetHit) {
       projectile.x = previousX + (projectile.x - previousX) * playerBoltHit.fraction;
       projectile.y = previousY + (projectile.y - previousY) * playerBoltHit.fraction;
       projectile.z = previousZ + (projectile.z - previousZ) * playerBoltHit.fraction;
@@ -20851,15 +23143,14 @@ function updateNPCProjectiles(delta) {
       projectile.gatePiercing &&
       shooter &&
       !shooter.renderActive;
-    const validTarget = playerBolt
-      ? target && canPlayerAttackNPC(target, getNPCFaction(target))
-      : shooter && target && target.alive && areOpposingFactions(shooter, target);
-    const hit = playerBolt ? Boolean(target) : validTarget && segmentHitsSphere(
+    const hit = playerBolt ? Boolean(target) : validTarget && (nomadTarget
+      ? Boolean(targetHit)
+      : segmentHitsSphere(
       { x: previousX, y: previousY, z: previousZ },
       projectile,
-      { x: target.x, y: target.groundY + 0.82, z: target.z },
+      { x: target.x, y: target.groundY + getNomadRiderHeightOffset(target) + 0.82, z: target.z },
       0.62,
-    );
+    ));
     const segmentLength = Math.hypot(
       projectile.x - previousX,
       projectile.y - previousY,
@@ -20884,19 +23175,25 @@ function updateNPCProjectiles(delta) {
           true,
         )
       ) {
-        showToast("射線有障礙物，弩矢無法射出。");
+        showToast(projectile.kind === "arrow"
+          ? "射線有障礙物，箭矢無法射出。"
+          : "射線有障礙物，弩矢無法射出。");
       }
     }
     if (projectile.age > projectileMaxAge || blocked || hit) {
       if (hit && !blocked && validTarget) {
-        resolveCombatHit(
-          shooter, target, projectile.damage, true, true,
-          projectile.guardTargetIndex === target.index &&
-            projectile.guardTargetGeneration === (target.generation ?? 0)
-            ? projectile.guardResult
-            : null,
-          previousX, previousZ,
-        );
+        if ((playerBolt || nomadTarget) && playerBoltHit.hitMount) {
+          damageNomadMountedHorse(shooter, target, projectile.damage);
+        } else {
+          resolveCombatHit(
+            shooter, target, projectile.damage, true, true,
+            projectile.guardTargetIndex === target.index &&
+              projectile.guardTargetGeneration === (target.generation ?? 0)
+              ? projectile.guardResult
+              : null,
+            previousX, previousZ,
+          );
+        }
         if (playerBolt && target.alive && !target.renderActive && npcOffscreenWorker) {
           npcOffscreenWorker.postMessage({
             type: "sync-states",
@@ -21331,7 +23628,7 @@ function updateGateRocks(delta) {
 
 const rangedResumeTarget = { x: 0, z: 0 };
 
-function findMainRangedFiringPosition(npc, target, wallDefender) {
+function findMainRangedFiringPosition(npc, target, wallDefender, retreat = false) {
   const castle = npc.homeCastleId
     ? outlyingCastlesById.get(npc.homeCastleId)
     : null;
@@ -21353,6 +23650,7 @@ function findMainRangedFiringPosition(npc, target, wallDefender) {
   });
   return findRangedFiringPosition(npc, target, wall, (_npc, _target, x, z) => {
     if (
+      (retreat && !isNomadRetreatPosition(npc, target, x, z)) ||
       Math.hypot(target.x - x, target.z - z) > getNPCAttackRange(npc, target) ||
       !isNPCNavigationStepWalkable(npc, npc.x, npc.z, x, z)
     ) return false;
@@ -21366,7 +23664,17 @@ function findMainRangedFiringPosition(npc, target, wallDefender) {
   });
 }
 
+function findMainNomadRetreatPosition(npc, target) {
+  return findMainRangedFiringPosition(npc, target, false, true);
+}
+
+function findMainNomadFiringPosition(npc, target) {
+  return findMainRangedFiringPosition(npc, target, false);
+}
+
 function getNearestVisibleCombatTarget(npc, target, delta) {
+  const pendingCitizen = getPendingCentralCitizenAttackTarget(npc);
+  if (pendingCitizen) return pendingCitizen;
   if (
     (
       npc.rangedFiringTargetIndex === target.index ||
@@ -21444,6 +23752,68 @@ function getNearestVisibleCombatTarget(npc, target, delta) {
   return closerCombatTarget(npc, target, nearest);
 }
 
+function getPendingCentralCitizenAttackTarget(npc) {
+  if (
+    npc.role !== "bandit" || !(npc.attackTimer > 0) || npc.attackResolved ||
+    npc.attackTargetIndex < 0 || !isPhysicallyInsideCity(npc)
+  ) return null;
+  const target = getNPCCombatTarget(npc.attackTargetIndex);
+  return isBanditCitizenTarget(npc, target) &&
+    isPhysicallyInsideCity(target) && canNPCFightTarget(npc, target)
+    ? target
+    : null;
+}
+
+function updateVisibleNomadArcherOrbit(npc, target, delta) {
+  const previousX = npc.nomadOrbitX;
+  const previousZ = npc.nomadOrbitZ;
+  const previousTarget = npc.nomadOrbitTargetIndex;
+  const hasWaypoint = updateNomadArcherOrbit(
+    npc, target, delta, isNPCNavigationPositionWalkable,
+  );
+  if (hasWaypoint) {
+    if (
+      previousX !== npc.nomadOrbitX || previousZ !== npc.nomadOrbitZ ||
+      previousTarget !== npc.nomadOrbitTargetIndex
+    ) {
+      npc.navPath.length = 0;
+      invalidateNPCPathRequest(npc, npc.nomadOrbitX, npc.nomadOrbitZ);
+    }
+    moveNPCTo(npc, npc.nomadOrbitX, npc.nomadOrbitZ, delta, 0.3);
+  } else {
+    npc.moving = false;
+    npc.movementState = "idle";
+  }
+  if (npc.moving) {
+    npc.nomadOrbitBlockedTime = 0;
+  } else {
+    npc.nomadOrbitBlockedTime = (npc.nomadOrbitBlockedTime ?? 0) + delta;
+    if (npc.nomadOrbitBlockedTime >= 3) {
+      npc.nomadOrbitBlockedTime = 0;
+      npc.nomadOrbitSide = npc.nomadOrbitSide === 1 ? -1 : 1;
+      npc.nomadOrbitActive = false;
+      npc.nomadOrbitRetry = 0;
+      npc.navPath.length = 0;
+      invalidateNPCPathRequest(npc);
+    }
+  }
+  if (
+    !npc.moving || npc.attackTimer > 0 || npc.attackCooldown > 0 ||
+    npc.guardTimer > 0 || npc.rangedDrawTimer < 0.3499 ||
+    Math.hypot(target.x - npc.x, target.z - npc.z) > getNPCAttackRange(npc, target) ||
+    isGateBlockingAttack(npc, target) || !hasRangedLineOfSight(npc, target) ||
+    !hasClearProjectileTrajectory(npc, target)
+  ) return;
+  npc.rangedLeadTarget = target.moving && random() < 0.42;
+  const aim = getNPCProjectileAim(npc, target);
+  if (!aim) return;
+  npc.rangedAimAngle = Math.atan2(aim.velocity.y, Math.hypot(aim.velocity.x, aim.velocity.z));
+  npc.attackCooldown = 1.65 + random() * 0.5;
+  npc.attackTimer = npcAttackDuration;
+  npc.attackTargetIndex = target.index;
+  npc.attackResolved = false;
+}
+
 function engageNPC(npc, target, delta) {
   const nearest = getNearestVisibleCombatTarget(npc, target, delta);
   if (nearest.index !== target.index) {
@@ -21451,9 +23821,14 @@ function engageNPC(npc, target, delta) {
     npc.targetIndex = target.index;
     npc.retaliationTargetIndex = -1;
     npc.retaliationTimer = 0;
-    npc.attackTargetIndex = -1;
-    npc.attackResolved = true;
-    npc.attackTimer = 0;
+    if (
+      npc.attackTargetIndex !== target.index || npc.attackResolved ||
+      !getPendingCentralCitizenAttackTarget(npc)
+    ) {
+      npc.attackTargetIndex = -1;
+      npc.attackResolved = true;
+      npc.attackTimer = 0;
+    }
     npc.navPath.length = 0;
     npc.navPathPending = false;
     npc.navPathRequestId = -1;
@@ -21479,10 +23854,26 @@ function engageNPC(npc, target, delta) {
     npc.movementState = "idle";
     return;
   }
+  if (
+    npc.nomadBandit && npc.mount?.phase === "mounted" &&
+    npc.primaryWeaponType === 3 && npc.weaponType !== 3 &&
+    Math.hypot(target.x - npc.x, target.z - npc.z) >
+      NPC_RANGED_MELEE_SWITCH_DISTANCE
+  ) {
+    clearNPCWeaponInstances(npc);
+    npc.weaponType = 3;
+    npc.pendingSidearm = false;
+    npc.attackTimer = 0;
+    npc.attackResolved = true;
+    npc.attackTargetIndex = -1;
+    npc.rangedDrawTimer = 0;
+  }
   if (npc.rangedAimStallTargetIndex !== target.index) {
     npc.rangedAimStallTargetIndex = target.index;
   }
-  if (isRangedTargetSuppressed(
+  let mountedNomadArcher =
+    npc.nomadBandit && npc.mount?.phase === "mounted" && npc.weaponType === 3;
+  if (!mountedNomadArcher && isRangedTargetSuppressed(
     npc,
     target.index,
     npc.rangedAdvanceUntilClear &&
@@ -21539,6 +23930,134 @@ function engageNPC(npc, target, delta) {
   const deltaZ = target.z - npc.z;
   const distance = Math.hypot(deltaX, deltaZ);
   const heightDifference = Math.abs(target.groundY - npc.groundY);
+  if (npc.role !== "civilian" && npc.primaryWeaponType >= 2) {
+    const canUseSidearm = heightDifference <= 0.9;
+    if (
+      shouldSwitchRangedNPCToMelee(
+        npc.primaryWeaponType,
+        npc.weaponType,
+        distance,
+      )
+    ) {
+      if (!npc.pendingSidearm) {
+        npc.pendingSidearm = true;
+        npc.attackTimer = 0;
+        npc.attackResolved = true;
+        npc.attackCooldown = Math.max(npc.attackCooldown, 0.15);
+        setNPCThought(
+          npc,
+          usesSoldierBehavior(npc)
+            ? "敵人太近，先收好遠程武器再拔劍！"
+            : "守軍逼近，先收起遠程武器再拔劍！",
+          1.1,
+        );
+      }
+      if (npc.rangedDrawTimer <= 0) {
+        clearNPCWeaponInstances(npc);
+        npc.weaponType = 0;
+        npc.pendingSidearm = false;
+        mountedNomadArcher = false;
+      }
+    } else {
+      npc.pendingSidearm = false;
+      if (
+        npc.weaponType === 0 &&
+        distance > NPC_RANGED_MELEE_SWITCH_DISTANCE &&
+        (!canUseSidearm || distance >= 4.2)
+      ) {
+        clearNPCWeaponInstances(npc);
+        npc.weaponType = npc.primaryWeaponType;
+        npc.rangedDrawTimer = 0;
+        setNPCThought(
+          npc,
+          usesSoldierBehavior(npc)
+            ? "拉開距離，改回遠程攻擊。"
+            : "距離拉開，重新使用遠程武器。",
+          1.1,
+        );
+      }
+    }
+  }
+  const wasNomadRetreating = npc.nomadRetreatActive;
+  if (
+    npc.nomadBandit &&
+    !npc.pendingSidearm &&
+    prepareNomadArcherRetreat(npc, target, delta, findMainNomadRetreatPosition)
+  ) {
+    npc.nomadOrbitActive = false;
+    if (!wasNomadRetreating) {
+      npc.navPath.length = 0;
+      npc.navPathPending = false;
+      npc.navPathRequestId = -1;
+      npc.navRetryTimer = 0;
+    }
+    npc.rangedFiringElapsed = (npc.rangedFiringElapsed ?? 0) + delta;
+    if (
+      npc.rangedFiringElapsed < 8 &&
+      Math.hypot(npc.rangedFiringX - npc.x, npc.rangedFiringZ - npc.z) > 0.4
+    ) {
+      moveNPCTo(npc, npc.rangedFiringX, npc.rangedFiringZ, delta, 0.35);
+      if (
+        npc.moving &&
+        npc.attackTimer <= 0 &&
+        npc.attackCooldown <= 0 &&
+        npc.guardTimer <= 0 &&
+        npc.rangedDrawTimer >= 0.3499 &&
+        Math.hypot(target.x - npc.x, target.z - npc.z) <= getNPCAttackRange(npc, target) &&
+        !isGateBlockingAttack(npc, target) &&
+        hasRangedLineOfSight(npc, target) &&
+        hasClearProjectileTrajectory(npc, target)
+      ) {
+        npc.rangedLeadTarget = target.moving && random() < 0.42;
+        const aim = getNPCProjectileAim(npc, target);
+        if (aim) {
+          npc.rangedAimAngle = Math.atan2(
+            aim.velocity.y, Math.hypot(aim.velocity.x, aim.velocity.z),
+          );
+          npc.attackCooldown = 1.65 + random() * 0.5;
+          npc.attackTimer = npcAttackDuration;
+          npc.attackTargetIndex = target.index;
+          npc.attackResolved = false;
+        }
+      }
+      return;
+    }
+    npc.nomadRetreatActive = false;
+    npc.rangedFiringActive = false;
+  }
+  if (mountedNomadArcher && !npc.pendingSidearm) {
+    const blocked = distance <= getNPCAttackRange(npc, target) && (
+      isGateBlockingAttack(npc, target) ||
+      !hasRangedLineOfSight(npc, target) ||
+      !hasClearProjectileTrajectory(npc, target)
+    );
+    const wasRepositioning = npc.rangedFiringActive &&
+      npc.rangedFiringTargetIndex === target.index;
+    if (prepareNomadArcherFiringPosition(
+      npc, target, delta, blocked, findMainNomadFiringPosition,
+    )) {
+      if (!wasRepositioning) {
+        invalidateNPCPathRequest(npc, npc.rangedFiringX, npc.rangedFiringZ);
+        npc.navPath.length = 0;
+      }
+      npc.rangedFiringElapsed = (npc.rangedFiringElapsed ?? 0) + delta;
+      if (
+        npc.rangedFiringElapsed < 8 &&
+        Math.hypot(npc.rangedFiringX - npc.x, npc.rangedFiringZ - npc.z) > 0.4
+      ) {
+        npc.attackTimer = 0;
+        npc.attackResolved = true;
+        npc.attackTargetIndex = -1;
+        moveNPCTo(npc, npc.rangedFiringX, npc.rangedFiringZ, delta, 0.35);
+        return;
+      }
+      npc.rangedFiringActive = false;
+      npc.rangedFiringTargetIndex = -1;
+    }
+    updateVisibleNomadArcherOrbit(npc, target, delta);
+    return;
+  }
+  npc.nomadOrbitActive = false;
   const assaultHallTarget =
     npc.enteredCity &&
     !npc.occupationGarrison &&
@@ -21558,44 +24077,6 @@ function engageNPC(npc, target, delta) {
               : null;
           })()
       : null;
-  if (npc.role !== "civilian" && npc.primaryWeaponType >= 2) {
-    const canUseSidearm = heightDifference <= 0.9;
-    if (npc.weaponType >= 2 && canUseSidearm && distance <= 2.4) {
-      if (!npc.pendingSidearm) {
-        npc.pendingSidearm = true;
-        npc.attackTimer = 0;
-        npc.attackResolved = true;
-        npc.attackCooldown = Math.max(npc.attackCooldown, 0.15);
-        setNPCThought(
-          npc,
-          usesSoldierBehavior(npc)
-            ? "敵人太近，先收好遠程武器再拔劍！"
-            : "守軍逼近，先收起遠程武器再拔劍！",
-          1.1,
-        );
-      }
-      if (npc.rangedDrawTimer <= 0) {
-        clearNPCWeaponInstances(npc);
-        npc.weaponType = 0;
-        npc.pendingSidearm = false;
-      }
-    } else {
-      npc.pendingSidearm = false;
-    }
-    if (npc.weaponType === 0 && (!canUseSidearm || distance >= 4.2)) {
-      clearNPCWeaponInstances(npc);
-      npc.weaponType = npc.primaryWeaponType;
-      npc.rangedDrawTimer = 0;
-      npc.pendingSidearm = false;
-      setNPCThought(
-        npc,
-        usesSoldierBehavior(npc)
-          ? "拉開距離，改回遠程攻擊。"
-          : "距離拉開，重新使用遠程武器。",
-        1.1,
-      );
-    }
-  }
   const ranged = npc.weaponType >= 2;
   const visionRange = ranged ? getNPCAttackRange(npc, target) : 0;
   const outlyingWallDefender = ranged && isOutlyingWallGarrison(npc);
@@ -21609,7 +24090,9 @@ function engageNPC(npc, target, delta) {
     Math.abs(target.groundY - npc.groundY) > 0.9;
   const preferredRange = ranged
     ? Math.min(14, visionRange * 0.35)
-    : getNPCMeleePreferredRange(npc.weaponType);
+    : getNPCMeleeAttackRange(npc.weaponType);
+  const movingMeleeTarget =
+    !ranged && canMoveWhileMeleeAttacking(npc, target);
   const expeditionRangedEncounter =
     npc.factionExpedition &&
     ranged &&
@@ -21715,7 +24198,11 @@ function engageNPC(npc, target, delta) {
     return;
   }
   npc.heading = Math.atan2(-deltaX, -deltaZ);
-  if (npc.attackTimer > 0) {
+  if (
+    npc.attackTimer > 0 &&
+    (ranged || !movingMeleeTarget) &&
+    !(npc.nomadBandit && npc.mount?.phase === "mounted" && npc.weaponType === 3)
+  ) {
     npc.moving = false;
     npc.movementState = "idle";
   } else if (
@@ -21820,7 +24307,7 @@ function engageNPC(npc, target, delta) {
     npc.moving = false;
     npc.movementState = "idle";
   } else if (
-    distance > preferredRange + 0.15 ||
+    distance > (movingMeleeTarget ? 0.3 : ranged ? preferredRange + 0.15 : preferredRange) ||
     (!ranged && heightDifference > 0.9 && npc.homeCastleId && npc.garrisonLevel === "ground") ||
     (
       ranged &&
@@ -21830,7 +24317,9 @@ function engageNPC(npc, target, delta) {
   ) {
     moveNPCTo(
       npc, target.x, target.z, delta,
-      !ranged && heightDifference > 0.9 ? 0.15 : preferredRange,
+      movingMeleeTarget || (!ranged && heightDifference > 0.9)
+        ? 0.15
+        : preferredRange,
     );
   } else {
     npc.moving = false;
@@ -21916,7 +24405,8 @@ function engageNPC(npc, target, delta) {
     isGateBlockingAttack(npc, target) ||
     (ranged && !hasRangedLineOfSight(npc, target)) ||
     (ranged && !hasClearProjectileTrajectory(npc, target)) ||
-    !isTargetInForwardVision(npc, target) ||
+    (!isTargetInForwardVision(npc, target) &&
+      !(npc.nomadBandit && npc.mount?.phase === "mounted" && npc.weaponType === 3)) ||
     (ranged && npc.rangedDrawTimer < 0.3499) ||
     npc.attackCooldown > 0 ||
     npc.guardTimer > 0
@@ -21936,6 +24426,10 @@ function engageNPC(npc, target, delta) {
   npc.swordAttackStyle = npc.weaponType === 0 && random() < 0.5 ? "slash" : "thrust";
   npc.attackTargetIndex = target.index;
   npc.attackResolved = false;
+  if (ranged) {
+    npc.moving = false;
+    npc.movementState = "idle";
+  }
   if (npc.weaponType === 0 && (npc.renderActive || target.renderActive)) {
     playWeaponSound(npc.weaponType, "swing", npc);
   }
@@ -22677,6 +25171,10 @@ function updateOutlyingCastleGarrison(npc, delta) {
     npc.garrisonLevel === "wall"
       ? "outlying-wall-patrol"
       : "outlying-ground-patrol";
+  if (holdNomadOccupationPatrol(npc, delta)) {
+    resetNPCStuckTracking(npc);
+    return;
+  }
   const routeTarget = getOutlyingGarrisonTarget(npc, plan, outlyingGarrisonTarget);
   if (!routeTarget) return;
   if (npc.garrisonLevel === "ground") {
@@ -22710,7 +25208,10 @@ function updateOutlyingCastleGarrison(npc, delta) {
         : plan.groundPoints.length;
     npc.garrisonRouteIndex =
       (npc.garrisonRouteIndex + 1) % routeLength;
-    npc.garrisonTargetPause = 0;
+    if (!isNomadOccupationGroundPatrol(npc) ||
+        !startNomadOccupationPatrolPause(npc, random())) {
+      npc.garrisonTargetPause = 0;
+    }
   }
 }
 
@@ -22803,6 +25304,14 @@ function updateNPCAttackProgress(npc, delta) {
   }
   npc.attackCooldown = Math.max(0, (npc.attackCooldown || 0) - delta);
   npc.attackTimer = Math.max(0, (npc.attackTimer || 0) - delta);
+  if (
+    npc.nomadBandit && npc.mount?.phase === "mounted" &&
+    npc.weaponType === 3 && !npc.moving && !npc.attackResolved
+  ) {
+    npc.attackTimer = 0;
+    npc.attackResolved = true;
+    npc.attackTargetIndex = -1;
+  }
   npc.rangedAdvanceTimer = Math.max(
     0,
     (npc.rangedAdvanceTimer || 0) - delta,
@@ -22837,7 +25346,11 @@ function updateNPCAttackProgress(npc, delta) {
     areArmedEnemies(npc, target) &&
     canNPCFightTarget(npc, target) &&
     !isGateBlockingAttack(npc, target) &&
-    isTargetInForwardVision(npc, target)
+    (
+      isTargetInForwardVision(npc, target) ||
+      (npc.nomadBandit && npc.mount?.phase === "mounted" &&
+        npc.weaponType === 3)
+    )
   ) {
     if (npc.weaponType >= 2) {
       const launchResult = launchNPCProjectile(npc, target);
@@ -22860,7 +25373,7 @@ function updateNPCAttackProgress(npc, delta) {
       }
     } else if (
       Math.hypot(target.x - npc.x, target.z - npc.z) <=
-        getNPCMeleeAttackRange(npc.weaponType) + 0.1 &&
+        getNPCMeleeAttackRange(npc.weaponType) + (npc.weaponType === 1 ? 0.1 : 0) &&
       (
         npc.weaponType !== 1 ||
         Math.hypot(target.x - npc.x, target.z - npc.z) <= 1.9 ||
@@ -22871,7 +25384,11 @@ function updateNPCAttackProgress(npc, delta) {
       if (npc.renderActive || target.renderActive) {
         playWeaponSound(npc.weaponType, "hit", npc);
       }
-      resolveCombatHit(npc, target, getNPCAttackDamage(npc, target));
+      if (shouldAttackNomadMount(npc, target)) {
+        damageNomadMountedHorse(npc, target, getNPCAttackDamage(npc, target));
+      } else {
+        resolveCombatHit(npc, target, getNPCAttackDamage(npc, target));
+      }
       if (target.alive) {
         const hitThought = npc.weaponType === 1
           ? "槍尖刺中目標！"
@@ -22887,7 +25404,8 @@ function updateNPCAttackProgress(npc, delta) {
 }
 
 function updateVisiblePlayerCombat(npc, delta) {
-  const wasTargetingPlayer = npc.targetIndex === PLAYER_COMBATANT_INDEX;
+  const wasTargetingPlayer = npc.targetIndex === PLAYER_COMBATANT_INDEX ||
+    npc.targetIndex === LORD_HORSE_COMBATANT_INDEX;
   const currentTarget = !wasTargetingPlayer && npc.targetIndex >= 0
     ? getNPCCombatTarget(npc.targetIndex)
     : null;
@@ -22896,28 +25414,36 @@ function updateVisiblePlayerCombat(npc, delta) {
     areArmedEnemies(npc, currentTarget) &&
     canNPCFightTarget(npc, currentTarget)
   ) return false;
+  const target = npc.targetIndex === LORD_HORSE_COMBATANT_INDEX ||
+    (!wasTargetingPlayer && horseRiding.mounted &&
+      !lordHorseCombatant.invulnerable && npc.index % 2 === 0)
+    ? lordHorseCombatant
+    : playerCombatant;
   const playerDistance = Math.hypot(
-    playerCombatant.x - npc.x,
-    playerCombatant.groundY - npc.groundY,
-    playerCombatant.z - npc.z,
+    target.x - npc.x,
+    target.groundY - npc.groundY,
+    target.z - npc.z,
   );
   let canTarget =
     gameStarted &&
-    canTargetPlayer(npc, getNPCFaction(npc), playerCombatant) &&
-    canNPCFightTarget(npc, playerCombatant) &&
+    (target.isLordHorse
+      ? areArmedEnemies(npc, target)
+      : canTargetPlayer(npc, getNPCFaction(npc), target)) &&
+    canNPCFightTarget(npc, target) &&
     playerDistance <= getNPCTargetVisionRange(
       npc,
-      playerCombatant,
+      target,
       getNPCBaseVisionRange(npc),
     );
   if (canTarget) {
     npc.playerCombatSightTimer -= delta;
     if (!(npc.playerCombatSightTimer > 0)) {
-      npc.playerCombatHasLineOfSight = hasRangedLineOfSight(npc, playerCombatant);
+      npc.playerCombatHasLineOfSight = hasRangedLineOfSight(npc, target);
       npc.playerCombatOtherCloser = false;
       if (npc.playerCombatHasLineOfSight && !wasTargetingPlayer) {
         const otherTarget = findVisibleArmedEnemy(npc, getNPCBaseVisionRange(npc));
-        if (otherTarget) {
+        if (otherTarget && otherTarget.index !== PLAYER_COMBATANT_INDEX &&
+            otherTarget.index !== LORD_HORSE_COMBATANT_INDEX) {
           npc.playerCombatOtherCloser = Math.hypot(
             otherTarget.x - npc.x,
             otherTarget.groundY - npc.groundY,
@@ -22958,7 +25484,7 @@ function updateVisiblePlayerCombat(npc, delta) {
       npc.playerCombatResumeGoalX = npc.goalX;
       npc.playerCombatResumeGoalZ = npc.goalZ;
     }
-    npc.targetIndex = PLAYER_COMBATANT_INDEX;
+    npc.targetIndex = target.index;
     npc.navPath.length = 0;
     npc.navPathPending = false;
     npc.navPathRequestId = -1;
@@ -22966,7 +25492,7 @@ function updateVisiblePlayerCombat(npc, delta) {
   }
   npc.aiState = "engage";
   npc.combatActive = true;
-  engageNPC(npc, playerCombatant, delta);
+  engageNPC(npc, target, delta);
   return true;
 }
 
@@ -23017,6 +25543,19 @@ function updateRecruitmentOfficerBrain(npc, delta) {
   }
   npc.targetIndex = target?.index ?? -1;
   if (target) {
+    if (isRecruitmentOfficerSeated(npc)) {
+      const position = findNearbyWalkableMealExitPosition(npc);
+      if (!position) {
+        npc.moving = false;
+        return;
+      }
+      const previousX = npc.x;
+      const previousZ = npc.z;
+      npc.x = position.x;
+      npc.z = position.z;
+      npc.groundY = position.groundY;
+      updateNPCCollisionGridPosition(npc, previousX, previousZ);
+    }
     npc.aiState = "engage";
     npc.combatActive = true;
     engageNPC(npc, target, delta);
@@ -23201,8 +25740,18 @@ function updateNPCBrain(npc, delta) {
     }
     return;
   }
-  if (npc.alive && Number.isInteger(npc.banditCampId) &&
-      (npc.banditCampMode === "village-raid" || npc.banditCampMode === "return")) {
+  const nomadInvasionOrder =
+    !(npc.occupationGarrison && !npc.homeCastleId &&
+      isNomadOccupationGroundPatrol(npc)) &&
+    Number.isInteger(npc.nomadInvasionBatchId) &&
+    ["travel", "wait", "raid"].includes(npc.nomadInvasionMode);
+  if (npc.alive && (
+    nomadInvasionOrder ||
+    (
+      Number.isInteger(npc.banditCampId) &&
+      (npc.banditCampMode === "village-raid" || npc.banditCampMode === "return")
+    )
+  )) {
     npc.thoughtTimer = Math.max(0, npc.thoughtTimer - delta);
     npc.interactionThoughtTimer = Math.max(0, (npc.interactionThoughtTimer || 0) - delta);
     npc.healthBarTimer = Math.max(0, npc.healthBarTimer - delta);
@@ -23212,7 +25761,15 @@ function updateNPCBrain(npc, delta) {
     let target = npc.targetIndex >= 0 ? getNPCCombatTarget(npc.targetIndex) : null;
     if (!target?.alive || !canNPCFightTarget(npc, target)) target = null;
     if (npc.campCombatScanTimer <= 0) {
-      target = findVisibleArmedEnemy(npc);
+      const visibleTarget = getPendingCentralCitizenAttackTarget(npc) ??
+        findVisibleArmedEnemy(npc);
+      if (
+        visibleTarget ||
+        !npc.nomadBandit || npc.mount?.phase !== "mounted" ||
+        npc.weaponType !== 3 || !target ||
+        !areArmedEnemies(npc, target) ||
+        Math.hypot(target.x - npc.x, target.z - npc.z) > getNPCAttackRange(npc, target)
+      ) target = visibleTarget;
       npc.campCombatScanTimer = 0.5;
     }
     if (target) {
@@ -23233,19 +25790,54 @@ function updateNPCBrain(npc, delta) {
       npc.navRetryTimer = 0;
     }
     npc.combatActive = false;
-    npc.aiState = npc.banditCampMode === "return" ? "camp-return" : "village-raid";
-    if (npc.banditCampMode === "village-raid") {
+    const nomadMode = nomadInvasionOrder ? npc.nomadInvasionMode : null;
+    const returning = !nomadMode && npc.banditCampMode === "return";
+    const villageRaid = nomadMode === "raid" ||
+      (!nomadMode && npc.banditCampMode === "village-raid");
+    npc.aiState = nomadMode
+      ? nomadMode === "raid"
+        ? "village-raid"
+        : nomadMode === "wait"
+          ? "nomad-invasion-wait"
+          : "nomad-invasion-travel"
+      : returning ? "camp-return" : "village-raid";
+    if (villageRaid) {
       updateBanditVillageRaidGoal(npc, villageWorkPoints);
     }
     const wandering = Number.isSafeInteger(npc.villageRaidWanderStep);
-    const goalX = npc.banditCampMode === "return" ? npc.campX :
-      wandering ? npc.villageRaidWanderX : npc.campRaidVillageX;
-    const goalZ = npc.banditCampMode === "return" ? npc.campZ :
-      wandering ? npc.villageRaidWanderZ : npc.campRaidVillageZ;
+    const centralCastleZone = banditCastleZones[0];
+    const advanceToSiege = villageRaid &&
+      npc.villageHuntActive &&
+      centralCastleZone &&
+      !areAlliedFactions(getNPCFaction(npc), centralCastleZone.faction);
+    if (advanceToSiege) {
+      writeBanditCastleApproachGoal(
+        banditVillageSiegeGoal,
+        npc.campRaidVillageX ?? 0,
+        npc.campRaidVillageZ ?? 0,
+        centralCastleZone,
+      );
+    }
+    const goalX = advanceToSiege
+      ? banditVillageSiegeGoal.x
+      : nomadMode
+        ? villageRaid
+          ? wandering ? npc.villageRaidWanderX : npc.campRaidVillageX
+          : npc.nomadInvasionGoalX
+        : returning ? npc.campX :
+          wandering ? npc.villageRaidWanderX : npc.campRaidVillageX;
+    const goalZ = advanceToSiege
+      ? banditVillageSiegeGoal.z
+      : nomadMode
+        ? villageRaid
+          ? wandering ? npc.villageRaidWanderZ : npc.campRaidVillageZ
+          : npc.nomadInvasionGoalZ
+        : returning ? npc.campZ :
+          wandering ? npc.villageRaidWanderZ : npc.campRaidVillageZ;
     npc.goalX = goalX;
     npc.goalZ = goalZ;
-    if (Math.hypot(npc.x - goalX, npc.z - goalZ) > (npc.banditCampMode === "return" ? 13 : 2)) {
-      moveNPCTo(npc, goalX, goalZ, delta, npc.banditCampMode === "return" ? 12 : 1);
+    if (Math.hypot(npc.x - goalX, npc.z - goalZ) > (returning ? 13 : 2)) {
+      moveNPCTo(npc, goalX, goalZ, delta, returning ? 12 : 1);
     } else {
       npc.moving = false;
       npc.movementState = "idle";
@@ -23263,7 +25855,8 @@ function updateNPCBrain(npc, delta) {
     let target = previousTargetIndex >= 0 ? getNPCCombatTarget(previousTargetIndex) : null;
     if (!target?.alive || !canNPCFightTarget(npc, target)) target = null;
     if (npc.campCombatScanTimer <= 0) {
-      target = findVisibleArmedEnemy(npc);
+      target = getPendingCentralCitizenAttackTarget(npc) ??
+        findVisibleArmedEnemy(npc);
       npc.campCombatScanTimer = 0.5;
     }
     if (previousTargetIndex >= 0 && target?.index !== previousTargetIndex) {
@@ -24046,9 +26639,19 @@ function updateNPCBrain(npc, delta) {
       const detectionRange = npc.weaponType >= 2
         ? getNPCRangedVisionRange(npc)
         : 28 * getNPCVisionRangeMultiplier();
-      const nearest = findVisibleArmedEnemy(npc, detectionRange);
+      const nearest = getPendingCentralCitizenAttackTarget(npc) ??
+        findVisibleArmedEnemy(npc, detectionRange);
       npc.aiDecisionTimer = 0.25 + random() * 0.25;
-      const nextTargetIndex = nearest ? nearest.index : -1;
+      const retainedTarget = npc.targetIndex >= 0 ? npcCrowd[npc.targetIndex] : null;
+      const retainMountedNomadTarget =
+        npc.nomadBandit && npc.mount?.phase === "mounted" &&
+        npc.weaponType === 3 && retainedTarget?.alive &&
+        areArmedEnemies(npc, retainedTarget) &&
+        canNPCFightTarget(npc, retainedTarget) &&
+        Math.hypot(retainedTarget.x - npc.x, retainedTarget.z - npc.z) <=
+          getNPCAttackRange(npc, retainedTarget);
+      const nextTargetIndex = nearest ? nearest.index :
+        retainMountedNomadTarget ? retainedTarget.index : -1;
       if (nextTargetIndex !== npc.targetIndex && nearest) {
         if (soldierBehavior && isCastleDefender(npc)) {
           if (guardAlertAudio?.play(npc, camera.position, effectsVolume)) {
@@ -24259,21 +26862,27 @@ function updateNPCBrain(npc, delta) {
     return;
   }
 
+  let visibleCastleEnemy = null;
   if (npc.aiDecisionTimer <= 0) {
     const nearestBandit = findVisibleBanditForCitizen(
       npc,
       getNPCBaseVisionRange(npc),
     );
     npc.targetIndex = nearestBandit ? nearestBandit.index : -1;
+    if (npc.profession === "citizen" && nearestBandit &&
+        getNPCFaction(nearestBandit) === "nomad-bandit" &&
+        isPhysicallyInsideCity(nearestBandit)) {
+      visibleCastleEnemy = nearestBandit;
+    } else if (npc.refugeState === "flee" && npc.profession === "citizen") {
+      visibleCastleEnemy = findVisibleCentralRefugeEnemy(npc, getNPCBaseVisionRange(npc));
+    }
     npc.aiDecisionTimer = 0.45 + random() * 0.35;
   }
   const threat = npc.targetIndex >= 0 ? npcCrowd[npc.targetIndex] : null;
   const threatIsHostile =
-    threat?.alive &&
-    getNPCFaction(threat) === "bandit" &&
-    !threat.occupationGarrison;
+    threat && isCitizenBanditThreat(threat, npc, getNPCFaction(threat));
   if (threatIsHostile && npc.fireSeatIndex >= 0) vacateFireSeat(npc);
-  if (updateCitizenRefuge(npc, threat, threatIsHostile, delta)) return;
+  if (updateCitizenRefuge(npc, threat, threatIsHostile, delta, visibleCastleEnemy)) return;
   if (!threatIsHostile && npc.aiState === "flee") {
     npc.targetIndex = -1;
     npc.fleeTargetIndex = -1;
@@ -24325,6 +26934,23 @@ function updateNPCBrain(npc, delta) {
 
 const visibleHealthBars = [];
 const visibleHealthBarPool = [];
+const centralGateHealthBarLayout = createCastleHealthBarLayout();
+const centralHallHealthBarLayout = createCastleHealthBarLayout();
+const outlyingCastleHealthBarLayouts = new Map();
+for (const castle of outlyingCastles) {
+  outlyingCastleHealthBarLayouts.set(castle, {
+    gate: createCastleHealthBarLayout(),
+    hall: createCastleHealthBarLayout(),
+  });
+}
+document.fonts.ready.then(() => {
+  centralGateHealthBarLayout.fontSize = 0;
+  centralHallHealthBarLayout.fontSize = 0;
+  for (const layouts of outlyingCastleHealthBarLayouts.values()) {
+    layouts.gate.fontSize = 0;
+    layouts.hall.fontSize = 0;
+  }
+});
 
 function drawThoughtBubbles() {
   thoughtContext.clearRect(0, 0, window.innerWidth, window.innerHeight);
@@ -24523,7 +27149,10 @@ function drawThoughtBubbles() {
     const scale = godMapViewActive
       ? 1
       : THREE.MathUtils.clamp(24 / Math.max(gateDistance, 24), 0.72, 1);
-    const width = 128 * scale;
+    const layout = centralGateHealthBarLayout;
+    const width = updateCastleHealthBarLayout(
+      thoughtContext, layout, "", "城門", gateHealth, gateMaxHealth, scale, 128,
+    );
     const height = 32 * scale;
     const left = THREE.MathUtils.clamp(
       gateHealthPosition.x - width / 2,
@@ -24545,13 +27174,12 @@ function drawThoughtBubbles() {
     thoughtContext.strokeStyle = "rgba(245, 244, 237, 0.9)";
     thoughtContext.lineWidth = 1;
     thoughtContext.strokeRect(left, top, width, height);
-    thoughtContext.font = `600 ${Math.round(10 * scale)}px "Noto Sans TC", sans-serif`;
     thoughtContext.textAlign = "left";
     thoughtContext.fillStyle = "#f5f4ed";
-    thoughtContext.fillText("城門", left + 7 * scale, top + 8 * scale);
+    thoughtContext.fillText(layout.label, left + 7 * scale, top + 8 * scale);
     thoughtContext.textAlign = "right";
     thoughtContext.fillText(
-      `${gateHealth} / ${gateMaxHealth}`,
+      layout.healthText,
       left + width - 7 * scale,
       top + 8 * scale,
     );
@@ -24572,7 +27200,11 @@ function drawThoughtBubbles() {
     const scale = godMapViewActive
       ? 1
       : THREE.MathUtils.clamp(24 / Math.max(castleDistance, 24), 0.72, 1);
-    const width = 148 * scale;
+    const layout = centralHallHealthBarLayout;
+    const width = updateCastleHealthBarLayout(
+      thoughtContext, layout, getOutlyingFactionArmyLabel(castleOwner),
+      "領主大廳", castleHealth, castleMaxHealth, scale, 148,
+    );
     const height = 32 * scale;
     const left = THREE.MathUtils.clamp(
       castleHealthPosition.x - width / 2,
@@ -24596,17 +27228,16 @@ function drawThoughtBubbles() {
     thoughtContext.strokeStyle = "rgba(245, 244, 237, 0.9)";
     thoughtContext.lineWidth = 1;
     thoughtContext.strokeRect(left, top, width, height);
-    thoughtContext.font = `600 ${Math.round(10 * scale)}px "Noto Sans TC", sans-serif`;
     thoughtContext.textAlign = "left";
     thoughtContext.fillStyle = "#f5f4ed";
     thoughtContext.fillText(
-      `${getOutlyingFactionArmyLabel(castleOwner)} · 領主大廳`,
+      layout.label,
       left + 7 * scale,
       top + 8 * scale,
     );
     thoughtContext.textAlign = "right";
     thoughtContext.fillText(
-      `${castleHealth} / ${castleMaxHealth}`,
+      layout.healthText,
       left + width - 7 * scale,
       top + 8 * scale,
     );
@@ -24628,7 +27259,12 @@ function drawThoughtBubbles() {
       ? 1
       : THREE.MathUtils.clamp(24 / Math.max(item.distance, 24), 0.72, 1);
     const isGate = item.type === "gate";
-    const width = (isGate ? 128 : 148) * scale;
+    const layouts = outlyingCastleHealthBarLayouts.get(item.castle);
+    const layout = isGate ? layouts.gate : layouts.hall;
+    const width = updateCastleHealthBarLayout(
+      thoughtContext, layout, isGate ? item.castle.name : item.castle.factionName,
+      isGate ? "城門" : "領主大廳", item.health, item.maxHealth, scale, isGate ? 128 : 148,
+    );
     const height = 32 * scale;
     const left = THREE.MathUtils.clamp(
       item.x - width / 2,
@@ -24659,19 +27295,16 @@ function drawThoughtBubbles() {
     thoughtContext.strokeStyle = "rgba(245, 244, 237, 0.9)";
     thoughtContext.lineWidth = 1;
     thoughtContext.strokeRect(left, top, width, height);
-    thoughtContext.font = `600 ${Math.round(10 * scale)}px "Noto Sans TC", sans-serif`;
     thoughtContext.textAlign = "left";
     thoughtContext.fillStyle = "#f5f4ed";
     thoughtContext.fillText(
-      isGate
-        ? `${item.castle.name} · 城門`
-        : `${item.castle.factionName} · 領主大廳`,
+      layout.label,
       left + 7 * scale,
       top + 8 * scale,
     );
     thoughtContext.textAlign = "right";
     thoughtContext.fillText(
-      `${item.health} / ${item.maxHealth}`,
+      layout.healthText,
       left + width - 7 * scale,
       top + 8 * scale,
     );
@@ -25035,6 +27668,264 @@ function updateOutlyingCastleGates(delta) {
   }
 }
 
+function unregisterCentralHorse() {
+  const previous = sceneObjectRegistry.unregisterSceneObject("central-lord-horse");
+  for (const box of previous.collisionBoxes) {
+    const index = navMeshObstacleBoxes.indexOf(box);
+    if (index !== -1) navMeshObstacleBoxes.splice(index, 1);
+  }
+  centralHorseRegistration = null;
+}
+
+function syncCentralHorseObstacles() {
+  cachedLineOfSightBoxes = null;
+  const obstacles = [...navMeshObstacleBoxes, ...treeObstacles];
+  if (npcPathWorker) sendStaticObstacles(npcPathWorker, obstacles);
+  npcOffscreenWorker?.replaceStaticObstacles(obstacles);
+  if (centralHorseRegistration?.blocksNavigation) {
+    npcOffscreenWorker?.postMessage({
+      type: "add-scene-obstacle",
+      id: "central-lord-horse",
+      boxes: centralHorseRegistration.collisionBoxes,
+      lineOfSightBoxes: centralHorseRegistration.collisionBoxes.filter(blocksRangedLineOfSight),
+    });
+  } else {
+    npcOffscreenWorker?.postMessage({ type: "remove-scene-obstacle", id: "central-lord-horse" });
+  }
+}
+
+function setCentralHorseBlocking(blocksNavigation, x = null, y = null, z = null) {
+  if (blocksNavigation) centralLordHorse.update(elapsed, false);
+  unregisterCentralHorse();
+  if (x !== null) centralLordHorse.root.position.set(x, y, z);
+  centralHorseRegistration = sceneObjectRegistry.registerSceneObject(centralLordHorse.root, {
+    id: "central-lord-horse",
+    groundOriginAligned: true,
+    blocksNavigation,
+    trackObstacleOwner: true,
+  });
+  if (blocksNavigation) navMeshObstacleBoxes.push(...centralHorseRegistration.collisionBoxes);
+  syncCentralHorseObstacles();
+}
+
+function horsePositionBlocked(x, z, y, heading, ignoredSceneObjectId = null) {
+  const dx = Math.sin(heading) * 0.55;
+  const dz = Math.cos(heading) * 0.55;
+  return hitsPlayerObstacle(x, z, y, HORSE_RIDER_COLLISION_HEIGHT, HORSE_COLLISION_RADIUS, ignoredSceneObjectId) ||
+    hitsPlayerObstacle(x + dx, z + dz, y, HORSE_RIDER_COLLISION_HEIGHT, HORSE_COLLISION_RADIUS, ignoredSceneObjectId) ||
+    hitsPlayerObstacle(x - dx, z - dz, y, HORSE_RIDER_COLLISION_HEIGHT, HORSE_COLLISION_RADIUS, ignoredSceneObjectId);
+}
+
+function horseRecoveryHitsPlayer(x, z, y) {
+  if (y + HORSE_RIDER_COLLISION_HEIGHT <= player.position.y ||
+      y >= player.position.y + playerCollisionHeight) return false;
+  const dx = x - player.position.x;
+  const dz = z - player.position.z;
+  const minimumDistance = HORSE_NPC_PUSH_RADIUS + playerCollisionRadius;
+  return dx * dx + dz * dz < minimumDistance * minimumDistance;
+}
+
+function canRecoverHorseAt(x, z, y, heading) {
+  if (
+    Math.abs(x) > playerLimit || Math.abs(z) > playerLimit ||
+    horsePositionBlocked(x, z, y, heading, "central-lord-horse") ||
+    horseRecoveryHitsPlayer(x, z, y) ||
+    hitsNPC(x, z, y, HORSE_RIDER_COLLISION_HEIGHT, HORSE_NPC_PUSH_RADIUS, true)
+  ) return false;
+  for (let direction = 0; direction < 8; direction += 1) {
+    const angle = heading + direction * Math.PI / 4;
+    if (horsePositionBlocked(x, z, y, angle, "central-lord-horse")) continue;
+    let previousY = y;
+    let clear = true;
+    for (let sample = 1; sample <= 4; sample += 1) {
+      const distance = sample * 0.15;
+      const sampleX = x - Math.sin(angle) * distance;
+      const sampleZ = z - Math.cos(angle) * distance;
+      const sampleY = getPlayerSurfaceHeight(sampleX, sampleZ, previousY);
+      if (
+        Math.abs(sampleX) > playerLimit || Math.abs(sampleZ) > playerLimit ||
+        !Number.isFinite(sampleY) ||
+        Math.abs(sampleY - previousY) > stairRiser + 0.05 ||
+        horsePositionBlocked(sampleX, sampleZ, sampleY, angle, "central-lord-horse") ||
+        horseRecoveryHitsPlayer(sampleX, sampleZ, sampleY) ||
+        hitsNPC(sampleX, sampleZ, sampleY, HORSE_RIDER_COLLISION_HEIGHT, HORSE_NPC_PUSH_RADIUS, true)
+      ) {
+        clear = false;
+        break;
+      }
+      previousY = sampleY;
+    }
+    if (clear) return true;
+  }
+  return false;
+}
+
+const horseDismountBounds = new THREE.Box3();
+horseRiding = createHorseRiding({
+  player,
+  horse: centralLordHorse.root,
+  playerVisual,
+  playerHeightScale: lordHeightScale,
+  setHorseBlocking: setCentralHorseBlocking,
+  canPlaceHorse: (x, z, y, heading) =>
+    !horsePositionBlocked(x, z, y, heading) &&
+    !hitsNPC(x, z, y, HORSE_RIDER_COLLISION_HEIGHT, HORSE_NPC_PUSH_RADIUS, true),
+  canDismountAt: (x, z, y) => {
+    horseDismountBounds.setFromObject(centralLordHorse.root);
+    const dx = x - THREE.MathUtils.clamp(x, horseDismountBounds.min.x, horseDismountBounds.max.x);
+    const dz = z - THREE.MathUtils.clamp(z, horseDismountBounds.min.z, horseDismountBounds.max.z);
+    return dx * dx + dz * dz >= playerCollisionRadius * playerCollisionRadius &&
+      Math.abs(x) <= playerLimit && Math.abs(z) <= playerLimit &&
+      !hitsPlayerObstacle(x, z, y) &&
+      !hitsNPC(x, z, y, playerCollisionHeight, playerCollisionRadius, true);
+  },
+  getTerrainHeight,
+  maxStepHeight: terrainDefaults.maxStepHeight,
+  onMountedChange(mounted) {
+    lordHorseHealth.hidden = !mounted;
+    if (mounted && playerEquipment.crossbow) {
+      playerEquipment.crossbow = false;
+      playerCombatant.weaponType = -1;
+      playerAttackTimer = 0;
+    }
+  },
+});
+
+const horseUnstick = createHorseUnstickController({
+  getPosition: () => centralLordHorse.root.position,
+  getHeading: () => centralLordHorse.root.rotation.y,
+  getSurfaceHeight: getPlayerSurfaceHeight,
+  maxStepHeight: terrainDefaults.maxStepHeight,
+  canUse: () => {
+    if (!centralLordHorse || !lordHorseLifecycle.alive) return false;
+    const dx = centralLordHorse.root.position.x - player.position.x;
+    const dz = centralLordHorse.root.position.z - player.position.z;
+    return gameStarted && !document.hidden && overlay.classList.contains("hidden") &&
+      !controlsDialog.open && !settingsDialog.open && !bannerPickerOpen &&
+      !recruitmentPickerOpen && !godMapViewActive && !towerLadderClimb &&
+      playerGrounded && !horseRiding.mounted && dx * dx + dz * dz <= 2.6 * 2.6 &&
+      Math.abs(centralLordHorse.root.position.y - player.position.y) <= 1;
+  },
+  isPositionCurrent: (x, y, z) =>
+    Math.hypot(centralLordHorse.root.position.x - x, centralLordHorse.root.position.z - z) < 0.4 &&
+    Math.abs(centralLordHorse.root.position.y - y) < 0.4,
+  canPlace: canRecoverHorseAt,
+  onTap() {
+    if (!horseRiding.isNearby(cameraAngle)) {
+      showToast("請靠近並面向馬匹。");
+    } else {
+      const hadCrossbow = playerEquipment.crossbow;
+      if (horseRiding.mount()) {
+        mountedHorseHeading = centralLordHorse.root.rotation.y;
+        jumpVelocity = 0;
+        playerGrounded = true;
+        showToast(hadCrossbow
+          ? "已騎上馬；騎馬時不能使用弩，已自動收起。"
+          : "已騎上馬；按 Shift 快跑，再按 E 下馬。");
+      } else {
+        showToast("馬匹附近空間不足，無法騎乘。");
+      }
+    }
+  },
+  onSearch: () => showToast("正在尋找馬匹可行走的位置…"),
+  onRecovered(x, y, z) {
+    setCentralHorseBlocking(true, x, y, z);
+    showToast("馬匹已脫離卡住位置。");
+  },
+  onFailure: () => showToast("附近找不到馬匹可行走的位置，請稍後再試。"),
+  onCancelled() {
+    if (gameStarted && !horseRiding.mounted) showToast("脫困已取消，請確認馬匹位置並重試。");
+  },
+});
+
+let lordHorseDeathGroundY = 0;
+let lordHorseRespawnCandidate = 0;
+let lordHorseRespawnWarning = false;
+const lordHorseTargetIndices = new Set([LORD_HORSE_COMBATANT_INDEX]);
+
+function findLordHorseRespawnPosition() {
+  lordHorseRespawnTimer = null;
+  if (!gameStarted || document.hidden) {
+    lordHorseRespawnTimer = setTimeout(findLordHorseRespawnPosition, 500);
+    return;
+  }
+  const spawnY = getTerrainHeight(centralLordHorseX, castleCenter.z);
+  const started = performance.now();
+  for (let checked = 0; checked < 8 && lordHorseRespawnCandidate <= 768; checked += 1) {
+    if (checked > 0 && performance.now() - started >= 3) break;
+    const index = lordHorseRespawnCandidate++;
+    const radius = index === 0 ? 0 : (Math.floor((index - 1) / 32) + 1) * 0.5;
+    const angle = index === 0 ? 0 : ((index - 1) % 32) * Math.PI * 2 / 32;
+    const x = centralLordHorseX + Math.cos(angle) * radius;
+    const z = castleCenter.z + Math.sin(angle) * radius;
+    const y = getPlayerSurfaceHeight(x, z, spawnY);
+    if (!Number.isFinite(y) || Math.abs(y - spawnY) > terrainDefaults.maxStepHeight ||
+        !canRecoverHorseAt(x, z, y, 0)) continue;
+    centralLordHorse = createCentralLordHorse();
+    centralLordHorse.root.position.set(x, y, z);
+    centralLordHorse.root.rotation.y = 0;
+    centralHorseRegistration = sceneObjectRegistry.registerSceneObject(centralLordHorse.root, {
+      id: "central-lord-horse",
+      groundOriginAligned: true,
+      trackObstacleOwner: true,
+    });
+    navMeshObstacleBoxes.push(...centralHorseRegistration.collisionBoxes);
+    syncCentralHorseObstacles();
+    horseRiding.setHorse(centralLordHorse.root);
+    lordHorseGeneration += 1;
+    lordHorseLifecycle.respawn();
+    lordHorseRespawnWarning = false;
+    showToast("領主的馬已在領主大廳西側重生。");
+    return;
+  }
+  if (lordHorseRespawnCandidate > 768) {
+    lordHorseRespawnCandidate = 0;
+    if (!lordHorseRespawnWarning) {
+      lordHorseRespawnWarning = true;
+      console.warn("No walkable position is available near the lord's horse spawn; retrying.");
+      showToast("馬匹重生位置遭阻擋，將持續尋找可行走位置。");
+    }
+    lordHorseRespawnTimer = setTimeout(findLordHorseRespawnPosition, 2000);
+    return;
+  }
+  lordHorseRespawnTimer = setTimeout(findLordHorseRespawnPosition, 0);
+}
+
+const lordHorseLifecycle = createLordHorseLifecycle({
+  corpseLifetime,
+  onHealthChanged(health) {
+    lordHorseHealthValue.textContent = `${health} / ${LORD_HORSE_MAX_HEALTH}`;
+    lordHorseHealthBar.value = health;
+  },
+  onDeath() {
+    lordHorseDeathGroundY = centralLordHorse.root.position.y;
+    horseUnstick.cancel();
+    if (horseRiding.forceDismount()) {
+      jumpVelocity = 0;
+      playerGrounded = true;
+    }
+    horseRiding.setHorse(null);
+    unregisterCentralHorse();
+    syncCentralHorseObstacles();
+    scene.add(centralLordHorse.root);
+    for (const npc of npcCrowd) clearRetiredNPCTargets(npc, lordHorseTargetIndices);
+    syncOffscreenNPCWorld();
+    showToast("領主的馬已死亡，將於 5 分鐘後在大廳西側重生。");
+  },
+  onFall(progress) {
+    centralLordHorse.fall(progress, lordHorseDeathGroundY);
+  },
+  onCorpseExpired() {
+    centralLordHorse.dispose();
+    centralLordHorse = null;
+  },
+  onRespawnDue() {
+    lordHorseRespawnCandidate = 0;
+    lordHorseRespawnTimer = setTimeout(findLordHorseRespawnPosition, 0);
+  },
+});
+
+let horseUnstickPromptShown = false;
 function updateInteractionPrompt(distanceToGate = Math.hypot(
   player.position.x,
   player.position.z + wallEdge,
@@ -25049,6 +27940,15 @@ function updateInteractionPrompt(distanceToGate = Math.hypot(
     ? findNearbyTowerLadder()
     : null;
   const nearbyLordChest = gameStarted && isPlayerNearLordChest();
+  const nearbyHorse = gameStarted && !towerLadderClimb && playerGrounded &&
+    horseRiding.isNearby(cameraAngle);
+  const showHorseUnstickPrompt = nearbyHorse && !horseRiding.mounted &&
+    !godMapViewActive && !ladderAccess && !nearbyLordChest &&
+    !bannerPickerOpen && !recruitmentPickerOpen;
+  if (showHorseUnstickPrompt !== horseUnstickPromptShown) {
+    horseUnstickPrompt.hidden = !showHorseUnstickPrompt;
+    horseUnstickPromptShown = showHorseUnstickPrompt;
+  }
   const focusedNPC = npcCrowd[crosshairNPCIndex];
   const canInteractWithNPC = focusedNPC && (
     focusedNPC.profession === "recruiter"
@@ -25057,11 +27957,13 @@ function updateInteractionPrompt(distanceToGate = Math.hypot(
   );
   gatePrompt.hidden =
     !gameStarted ||
+    horseRiding.mounted ||
     (!towerLadderClimb &&
       !canUseGate &&
       !nearbyOutlyingGate &&
       !ladderAccess &&
       !nearbyLordChest &&
+      !nearbyHorse &&
       !castleBannerFocused &&
       !canInteractWithNPC);
   gatePromptLabel.textContent = towerLadderClimb
@@ -25069,7 +27971,9 @@ function updateInteractionPrompt(distanceToGate = Math.hypot(
     : ladderAccess
       ? ladderAccess.direction === "up" ? "攀爬梯子" : "沿梯子下降"
       : nearbyLordChest
-        ? playerEquipment.weaponsAcquired ? "領主寶箱（已領取）" : "領取劍與弩"
+        ? playerEquipment.weaponsAcquired ? "領主寶箱（已領取）" : "領取劍、弩與弓"
+      : nearbyHorse
+        ? "騎上馬"
       : canUseGate
         ? gateTargetOpenAmount > 0.5 ? "關閉城門" : "開啟城門"
         : nearbyOutlyingGate
@@ -25110,9 +28014,9 @@ function interactWithLordChest() {
   if (!isPlayerNearLordChest()) return false;
   if (takePlayerWeapons(playerEquipment)) {
     lordChest.open();
-    showToast("已從領主寶箱取得劍與弩；按 1 或 2 裝備。");
+    showToast("已從領主寶箱取得劍、弩與弓；按 1、2 或 3 裝備。");
   } else {
-    showToast("已領取寶箱內的劍與弩。");
+    showToast("已領取寶箱內的劍、弩與弓。");
   }
   return true;
 }
@@ -25300,6 +28204,7 @@ function getNPCDisplayProfession(npc) {
   if (npc.profession === "artisan") return "工匠";
   if (npc.profession === "chef") return "廚師";
   if (npc.role === "civilian") return npc.gender === "female" ? "女平民" : "男平民";
+  if (npc.faction === "nomad-bandit") return getNPCFactionArmyLabel(npc.faction);
   if (npc.homeCastleId) return npc.armyFactionLabel ??
     getNPCFactionArmyLabel(getNPCFaction(npc));
   if (npc.occupationGarrison) {
@@ -25325,6 +28230,7 @@ function getNPCDisplayUnit(npc) {
 }
 
 function getNPCFactionLabel(npc) {
+  if (npc.faction === "nomad-bandit") return getNPCFactionArmyLabel(npc.faction);
   if (npc.homeCastleId) return npc.armyFactionLabel ??
     getNPCFactionArmyLabel(getNPCFaction(npc));
   if (npc.occupationGarrison) {
@@ -25512,34 +28418,43 @@ function interactWithCrosshairNPC() {
   npc.healthBarTimer = Math.max(npc.healthBarTimer, 0.75);
 }
 
-function findPlayerAttackTarget() {
+function findPlayerAttackTarget(result = null) {
   camera.updateMatrixWorld(true);
   const direction = new THREE.Vector3();
   camera.getWorldDirection(direction);
   let target = null;
   let bestScore = Infinity;
+  if (result) result.hitMount = false;
   for (const npc of npcCrowd) {
     if (
       !canPlayerAttackNPC(npc, getNPCFaction(npc)) ||
-      Math.abs(npc.groundY - player.position.y) > 1.2
+      Math.abs(npc.groundY - playerCombatant.groundY) > 1.2
     ) continue;
+    const mounted = npc.nomadBandit && npc.mount?.phase === "mounted";
     const dx = npc.x - player.position.x;
-    const dy = npc.groundY + 1.05 - (player.position.y + 1.2);
     const dz = npc.z - player.position.z;
-    const distance = Math.hypot(dx, dy, dz);
-    if (distance > 2.25 || distance < 0.01) continue;
-    const forward =
-      dx * direction.x + dy * direction.y + dz * direction.z;
-    if (forward <= 0) continue;
-    const score =
-      Math.hypot(
-        dx - direction.x * forward,
-        dy - direction.y * forward,
-        dz - direction.z * forward,
-      ) + distance * 0.08;
-    if (score < bestScore && score <= 1.15) {
-      bestScore = score;
-      target = npc;
+    for (let part = 0; part < (mounted ? 2 : 1); part += 1) {
+      const hitMount = part === 1;
+      const targetHeight = hitMount
+        ? 1.22
+        : 1.05 + (mounted ? getNomadRiderHeightOffset(npc) : 0);
+      const dy = npc.groundY + targetHeight - (playerCombatant.groundY + 1.2);
+      const distance = Math.hypot(dx, dy, dz);
+      if (distance > 2.25 || distance < 0.01) continue;
+      const forward =
+        dx * direction.x + dy * direction.y + dz * direction.z;
+      if (forward <= 0) continue;
+      const score =
+        Math.hypot(
+          dx - direction.x * forward,
+          dy - direction.y * forward,
+          dz - direction.z * forward,
+        ) + distance * 0.08;
+      if (score < bestScore && score <= 1.15) {
+        bestScore = score;
+        target = npc;
+        if (result) result.hitMount = hitMount;
+      }
     }
   }
   return target;
@@ -25556,7 +28471,7 @@ function attackWithPlayerSword() {
   playerAttackTimer = 0.42;
   playerAttackCooldown = 0.65;
   playWeaponSound(0, "swing", player.position);
-  const target = findPlayerAttackTarget();
+  const target = findPlayerAttackTarget(playerSwordHit);
   if (!target) {
     camera.updateMatrixWorld(true);
     const direction = new THREE.Vector3();
@@ -25621,6 +28536,11 @@ function attackWithPlayerSword() {
     z: player.position.z,
   };
   window.setTimeout(() => playWeaponSound(0, "hit", playerHitPosition), 145);
+  if (playerSwordHit.hitMount) {
+    damageNomadMountedHorse(playerCombatant, target, 18);
+    showToast(target.mount.phase === "mounted" ? "劍刃擊中馬匹。" : "馬匹已倒下。");
+    return;
+  }
   if (
     canAttackPlayer(target, getNPCFaction(target), playerCombatant) &&
     !target.playerCombatResumeAiState
@@ -25638,8 +28558,50 @@ function attackWithPlayerSword() {
 }
 
 function firePlayerCrossbow() {
+  firePlayerRangedWeapon(2);
+}
+
+function firePlayerBow() {
   if (
-    !playerEquipment.crossbow ||
+    playerBowShotPending || playerAttackCooldown > 0 ||
+    !isPlayerBowDrawAllowed()
+  ) return;
+  playerBowShotPending = true;
+  playerBowDrawProgress = 0;
+  playerBowReleaseRemaining = 0;
+}
+
+function cancelPlayerBowDraw() {
+  if (!playerBowShotPending) return;
+  playerBowShotPending = false;
+  playerBowDrawProgress = 0;
+}
+
+function isPlayerBowDrawAllowed() {
+  return playerEquipment.bow && gameStarted && !gamePaused && !godMapViewActive &&
+    overlay.classList.contains("hidden") && !bannerPickerOpen && !recruitmentPickerOpen &&
+    !settingsDialog.open && !orbitingThirdPerson &&
+    !keys.has("AltLeft") && !keys.has("AltRight") &&
+    !isPlayerGuarding() && playerSwordTransitionTimer <= 0;
+}
+
+function releasePlayerBowDraw() {
+  if (!playerBowShotPending) return;
+  if (!isPlayerBowDrawAllowed()) {
+    cancelPlayerBowDraw();
+    return;
+  }
+  playerBowShotPending = false;
+  if (firePlayerRangedWeapon(3)) {
+    playerBowReleasePull = Math.sin(playerBowDrawProgress * Math.PI * 0.5);
+    playerBowReleaseRemaining = npcAttackDuration * 0.5;
+  }
+  playerBowDrawProgress = 0;
+}
+
+function firePlayerRangedWeapon(weaponType) {
+  if (
+    (weaponType === 2 ? !playerEquipment.crossbow || horseRiding.mounted : !playerEquipment.bow) ||
     isPlayerGuarding() ||
     playerSwordTransitionTimer > 0 ||
     playerAttackCooldown > 0 ||
@@ -25651,34 +28613,60 @@ function firePlayerCrossbow() {
     showToast("目前箭矢過多，請稍後再射擊。");
     return;
   }
+  const firstPersonBow = weaponType === 3 && !thirdPersonView && !godMapViewActive;
+  if (firstPersonBow) {
+    playerEquipmentVisuals.updateBowDraw(Math.sin(playerBowDrawProgress * Math.PI * 0.5), true);
+  }
   camera.updateMatrixWorld(true);
   camera.getWorldDirection(playerBoltDirection);
   playerBoltAim.copy(camera.position).addScaledVector(playerBoltDirection, 50);
-  projectile.x = player.position.x + playerBoltDirection.x * 0.48;
-  projectile.y = player.position.y + 1.35;
-  projectile.z = player.position.z + playerBoltDirection.z * 0.48;
+  if (firstPersonBow) {
+    playerEquipmentVisuals.viewBow.children[4].getWorldPosition(playerBowMuzzle);
+    const muzzleDistance = Math.hypot(
+      playerBowMuzzle.x - camera.position.x,
+      playerBowMuzzle.y - camera.position.y,
+      playerBowMuzzle.z - camera.position.z,
+    );
+    if (isProjectileSegmentBlocked(
+      camera.position.x, camera.position.y, camera.position.z,
+      playerBowMuzzle.x, playerBowMuzzle.y, playerBowMuzzle.z, false, muzzleDistance, true,
+    )) {
+      showToast("射線有障礙物，箭矢無法射出。");
+      return;
+    }
+    projectile.x = playerBowMuzzle.x;
+    projectile.y = playerBowMuzzle.y;
+    projectile.z = playerBowMuzzle.z;
+  } else {
+    projectile.x = player.position.x + playerBoltDirection.x * 0.48;
+    projectile.y = playerCombatant.groundY + 1.35;
+    projectile.z = player.position.z + playerBoltDirection.z * 0.48;
+  }
   const aimX = playerBoltAim.x - projectile.x;
   const aimZ = playerBoltAim.z - projectile.z;
   projectile.direction.set(
     aimX,
-    playerBoltAim.y - projectile.y + Math.hypot(aimX, aimZ) * Math.tan(Math.PI / 120),
+    playerBoltAim.y - projectile.y + (firstPersonBow ? 0 : Math.hypot(aimX, aimZ) * Math.tan(Math.PI / 120)),
     aimZ,
   ).normalize();
-  projectile.velocityX = projectile.direction.x * crossbowBoltSpeed;
-  projectile.velocityY = projectile.direction.y * crossbowBoltSpeed;
-  projectile.velocityZ = projectile.direction.z * crossbowBoltSpeed;
+  const speed = weaponType === 2 ? crossbowBoltSpeed : bowArrowSpeed * playerBowDrawProgress;
+  projectile.velocityX = projectile.direction.x * speed;
+  projectile.velocityY = projectile.direction.y * speed;
+  projectile.velocityZ = projectile.direction.z * speed;
   projectile.gravity = projectileGravity;
   prepareProjectileGuard(projectile, playerCombatant, findPlayerProjectileGuardTarget(projectile));
   projectile.shooterIndex = PLAYER_COMBATANT_INDEX;
   projectile.targetIndex = -1;
-  projectile.damage = 18;
+  projectile.kind = weaponType === 2 ? "bolt" : "arrow";
+  projectile.damage = weaponType === 2 ? 18 : getNPCAttackDamage(playerCombatant);
   projectile.gatePiercing = false;
   projectile.age = 0;
   projectile.active = true;
   playerAttackTimer = 0.2;
   playerAttackCooldown = 1.8;
-  playWeaponSound(2, "fire", playerCombatant);
+  playWeaponSound(weaponType, "fire", playerCombatant);
   renderNPCProjectile(arrowProjectileSlots.indexOf(projectile), projectile);
+  return true;
 }
 
 function damageGate(damage, impactX = 0) {
@@ -25853,7 +28841,8 @@ function assignCastleGarrison(ownerFaction) {
 
 function damageCastle(damage, attacker) {
   const attackingFaction = getNPCFaction(attacker);
-  if (attackingFaction === "civilian" || attackingFaction === castleOwner) return;
+  if (attackingFaction === "civilian" || attackingFaction === castleOwner ||
+      (attacker.role === "bandit" && areAlliedFactions(attackingFaction, castleOwner))) return;
   castleHealth = Math.max(0, castleHealth - damage);
   castleHitAnimationTimer = gateHitAnimationDuration;
   if (!castleDefenseAlert) {
@@ -25895,7 +28884,9 @@ function damageCastle(damage, attacker) {
   showToast(
     attackingFaction === "bandit"
       ? "城塞已被強盜佔領！城內駐軍與新權力歸屬已互換。"
-      : "城塞已被士兵收復！城內駐軍與攻守方已互換。",
+      : attackingFaction === "nomad-bandit"
+        ? `城塞已被${getNPCFactionName(attackingFaction)}佔領！城內駐軍與新權力歸屬已互換。`
+        : "城塞已被士兵收復！城內駐軍與攻守方已互換。",
   );
   checkTerritoryDefeat();
   checkTerritoryVictory();
@@ -26012,6 +29003,11 @@ function attackClosedGate(npc, delta) {
 function updateOutlyingCastleAttack(npc, delta) {
   const targetCastle =
     outlyingCastlesById.get(npc.targetCastleId);
+  if (targetCastle && npc.role === "bandit" &&
+      areAlliedFactions(getNPCFaction(npc), targetCastle.faction)) {
+    npc.moving = false;
+    return true;
+  }
   const retainedCastleThreat =
     npc.targetIndex >= 0 ? npcCrowd[npc.targetIndex] : null;
   if (
@@ -26276,6 +29272,8 @@ function updateOutlyingCastleAttack(npc, delta) {
 }
 
 function damageOutlyingCastle(castle, attacker, damage) {
+  if (attacker.role === "bandit" &&
+      areAlliedFactions(getNPCFaction(attacker), castle.faction)) return;
   if (castle.health <= 0) return;
   castle.health = Math.max(0, castle.health - damage);
   if (castle.health > 0) return;
@@ -26283,7 +29281,9 @@ function damageOutlyingCastle(castle, attacker, damage) {
   const attackingFaction = getNPCFaction(attacker);
   if (attackingFaction === "civilian") return;
   castle.faction = attackingFaction;
-  castle.factionName = getOutlyingFactionArmyLabel(attackingFaction);
+  castle.factionName = attackingFaction === "bandit"
+    ? "強盜派"
+    : getOutlyingFactionArmyLabel(attackingFaction);
   castle.health = castle.maxHealth;
   castle.gateHealth = castle.maxGateHealth;
   castle.gateDestroyed = false;
@@ -26387,15 +29387,16 @@ function updateOutlyingCastleFactionVisuals(castle) {
     `${castle.name}目前派系：${castle.factionName}`,
   );
   const previousTexture = castle.bannerMaterial.map;
-  if (castle.faction === "bandit") {
+  const faction = castle.faction;
+  if (faction === "bandit" || faction === "nomad-bandit") {
     const preview = createBanditBannerPreview();
     if (mapBanner) {
       mapBanner.src = preview;
-      mapBanner.alt = `${castle.name}強盜旗幟`;
+      mapBanner.alt = `${castle.name}${castle.factionName}旗幟`;
     }
     new THREE.TextureLoader().load(preview, (texture) => {
       if (
-        castle.faction !== "bandit" ||
+        castle.faction !== faction ||
         castle.bannerMaterial.map !== previousTexture
       ) {
         texture.dispose();
@@ -26441,6 +29442,7 @@ function findNearbySafePosition() {
         const y = getSurfaceHeight(x, z);
         if (surfacePass === 0 ? y !== 0 : y === 0) continue;
         if (
+          (horseRiding.mounted && horsePositionBlocked(x, z, y, mountedHorseHeading)) ||
           hitsCityWall(x, z, y) ||
           hitsTower(x, z, y, playerCollisionHeight, playerCollisionRadius) ||
           hitsWallCrenels(x, z, y, playerCollisionHeight, playerCollisionRadius) ||
@@ -26453,7 +29455,12 @@ function findNearbySafePosition() {
             playerCollisionHeight,
             playerCollisionRadius,
           ) ||
-          hitsNPC(x, z, y, playerCollisionHeight, playerCollisionRadius)
+          hitsNPC(
+            x, z, y,
+            horseRiding.mounted ? HORSE_RIDER_COLLISION_HEIGHT : playerCollisionHeight,
+            horseRiding.mounted ? HORSE_NPC_PUSH_RADIUS : playerCollisionRadius,
+            horseRiding.mounted,
+          )
         ) continue;
         return { x, y, z };
       }
@@ -26470,6 +29477,7 @@ function escapeStuckPosition() {
   }
 
   player.position.set(safePosition.x, safePosition.y, safePosition.z);
+  horseRiding.syncHorse(mountedHorseHeading);
   jumpVelocity = 0;
   playerGrounded = true;
   showToast("已脫離卡住位置。");
@@ -26645,8 +29653,13 @@ function updateCitizenReplenishment(delta) {
   citizenSpawnWarning = false;
 }
 
-function pauseGame() {
+function pauseGame({ playMusic = true } = {}) {
   if (gamePaused) return;
+  window.clearTimeout(pointerLockResumeTimer);
+  pointerLockResumeTimer = 0;
+  pointerLockPending = false;
+  cancelPlayerBowDraw();
+  horseUnstick.cancel();
   playerGuardHeld = false;
   gamePaused = true;
   recruitmentRespawnLastTime = null;
@@ -26657,10 +29670,11 @@ function pauseGame() {
   keys.clear();
   toastController.hide();
   document.body.classList.remove("game-active");
+  document.body.classList.remove("pointer-locked");
   if (navigator.keyboard?.unlock) navigator.keyboard.unlock();
   overlay.classList.add("has-started");
   overlay.classList.remove("hidden");
-  startTitleMusic();
+  if (playMusic) startTitleMusic();
   document.querySelector("#overlay-title").innerHTML = "暫歇片刻<br /><span>領主還在原地</span>";
   document.querySelector("#overlay-copy").innerHTML = "滑鼠已解除鎖定，領地仍在原處。<br />繼續執掌你的城塞，或使用「卡住脫離」移至附近安全位置。";
   document.querySelector("#button-label").textContent = "繼續遊戲";
@@ -26668,10 +29682,47 @@ function pauseGame() {
   titleScreenButton.hidden = false;
 }
 
+function pauseGameFromEscape() {
+  const pointerLockActive = document.pointerLockElement === renderer.domElement;
+  if (godMapViewActive) {
+    pauseGame();
+    if (pointerLockActive) document.exitPointerLock();
+    return;
+  }
+  if (hasPointerLock) {
+    suppressPointerUnlockPause = false;
+    window.clearTimeout(suppressPointerUnlockPauseTimer);
+    if (pointerLockActive) document.exitPointerLock();
+    return;
+  }
+  if (pointerLockActive) document.exitPointerLock();
+  pauseGame();
+}
+
+function releasePointerLockBeforeEscapeDefault(event) {
+  if (
+    event.code !== "Escape" ||
+    !gameStarted ||
+    godMapViewActive ||
+    controlsDialog.open ||
+    settingsDialog.open ||
+    recruitmentPickerOpen ||
+    bannerPickerOpen ||
+    !hasPointerLock ||
+    document.pointerLockElement !== renderer.domElement
+  ) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  suppressPointerUnlockPause = false;
+  window.clearTimeout(suppressPointerUnlockPauseTimer);
+  document.exitPointerLock();
+}
+
 function finishTerritoryGame(reason) {
   if (gameOver) return;
   gameOver = true;
   pauseGame();
+  if (questBoard.isOpen()) questBoard.close();
   if (bannerPickerOpen) closeCastleBannerPicker();
   if (recruitmentPickerOpen) closeRecruitmentPicker();
   if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
@@ -26707,10 +29758,109 @@ function checkTerritoryVictory() {
   return true;
 }
 
+const centralQuestContext = {
+  castles: null,
+  centralCastleOwner: null,
+  livingPopulation: 0,
+  lordHealth: 0,
+  citizens: null,
+  player: null,
+  villageTarget: villageObjectiveTarget,
+  centralCastleTarget: { x: 0, y: 0, z: 0 },
+};
+
+function getCentralQuestContext() {
+  centralQuestContext.castles = outlyingCastles;
+  centralQuestContext.centralCastleOwner = castleOwner;
+  centralQuestContext.livingPopulation =
+    countLivingTerritoryCitizens(citizenNPCs);
+  centralQuestContext.lordHealth = playerCombatant.health;
+  centralQuestContext.citizens = citizenNPCs;
+  centralQuestContext.player = player.position;
+  centralQuestContext.centralCastleTarget.x = castleCenter.x;
+  centralQuestContext.centralCastleTarget.y = castleWallHeight + 1;
+  centralQuestContext.centralCastleTarget.z = castleCenter.z;
+  return centralQuestContext;
+}
+
+function getCentralQuestEntries() {
+  const context = getCentralQuestContext();
+  return CENTRAL_QUESTS.map((quest) => ({
+    ...quest,
+    ...getCentralQuestStatus(quest.id, context),
+  }));
+}
+
+function updateQuestObjectiveMarker() {
+  const questId = questBoard.getTrackedQuestId();
+  if (!questId) {
+    questTargetsQuestId = null;
+    questTargetScratch.length = 0;
+    questBoard.updateTargetMarkers(null);
+    return;
+  }
+  if (questTargetsQuestId !== questId) {
+    getCentralQuestTargets(
+      questId,
+      getCentralQuestContext(),
+      questTargetScratch,
+    );
+    questTargetsQuestId = questId;
+  }
+  questBoard.updateTargetMarkers(questTargetScratch, projectQuestTarget);
+}
+
+function openQuestBoard() {
+  if (!gameStarted || gameOver || questBoard.isOpen()) return;
+  const quests = getCentralQuestEntries();
+  pauseGame({ playMusic: false });
+  if (godMapViewActive) setGodMapViewActive(false);
+  if (document.pointerLockElement === renderer.domElement) {
+    document.exitPointerLock();
+  }
+  overlay.classList.add("hidden");
+  document.body.classList.add("quest-board-open");
+  questBoard.open(quests);
+  updateQuestObjectiveMarker();
+}
+
+const pointerLockFailureMessage = "無法鎖定滑鼠；直接移動滑鼠環顧，按 ESC 釋放控制。";
+const pointerLockWaitingMessage = "正在重新鎖定滑鼠，請稍候。";
+
+function clearPointerLockFailureToast() {
+  if (
+    toastElement.textContent !== pointerLockFailureMessage &&
+    toastElement.textContent !== pointerLockWaitingMessage
+  ) return;
+  toastController.hide();
+  toastElement.textContent = "";
+}
+
 function handlePointerLockFailure() {
   pointerLockPending = false;
+  if (document.pointerLockElement === renderer.domElement) {
+    hasPointerLock = true;
+    mouseLookFallback = false;
+    document.body.classList.add("pointer-locked");
+    clearPointerLockFailureToast();
+    return;
+  }
+  hasPointerLock = false;
   mouseLookFallback = true;
-  showToast("無法鎖定滑鼠；直接移動滑鼠環顧，按 ESC 釋放控制。");
+  document.body.classList.remove("pointer-locked");
+  showToast(pointerLockFailureMessage);
+}
+
+function requestStartPointerLock() {
+  try {
+    const lockRequest = renderer.domElement.requestPointerLock();
+    if (lockRequest && typeof lockRequest.catch === "function") {
+      lockRequest.catch(handlePointerLockFailure);
+    }
+  } catch (error) {
+    console.warn("Unable to request pointer lock.", error);
+    handlePointerLockFailure();
+  }
 }
 
 function startGame() {
@@ -26723,11 +29873,31 @@ function startGame() {
     finishTerritoryGame(defeatReason);
     return;
   }
+  const resumeMapWithVisibleCursor = godMapViewActive;
+  mouseLookFallback = false;
+  pointerLockPending = !resumeMapWithVisibleCursor;
+  if (!resumeMapWithVisibleCursor) {
+    if (typeof renderer.domElement.requestPointerLock !== "function") {
+      handlePointerLockFailure();
+      return;
+    }
+    const lockDelay = Math.max(0, pointerLockResumeAfter - performance.now());
+    if (lockDelay > 0) {
+      showToast(pointerLockWaitingMessage);
+      pointerLockResumeTimer = window.setTimeout(() => {
+        pointerLockResumeTimer = 0;
+        if (gameStarted && !gamePaused && pointerLockPending) requestStartPointerLock();
+      }, lockDelay);
+    } else {
+      requestStartPointerLock();
+    }
+  }
   initializeWeaponAudio();
   npcOffscreenWorker?.postMessage({ type: "pause", paused: false });
   rainWeather?.startAudio(weaponAudioContext, effectsVolume);
   backgroundMusic?.pause();
   gamePaused = false;
+  if (dayNightStartElapsed === null) dayNightStartElapsed = elapsed;
   gameStarted = true;
   window.addEventListener("beforeunload", preventActiveGamePageClose);
   banditCampReplenishmentLastTime = performance.now();
@@ -26737,20 +29907,6 @@ function startGame() {
   overlay.classList.add("hidden");
   keys.clear();
   clock.getDelta();
-  mouseLookFallback = false;
-  pointerLockPending = true;
-  if (typeof renderer.domElement.requestPointerLock !== "function") {
-    handlePointerLockFailure();
-    return;
-  }
-  try {
-    const lockRequest = renderer.domElement.requestPointerLock();
-    if (lockRequest && typeof lockRequest.catch === "function") {
-      lockRequest.catch(handlePointerLockFailure);
-    }
-  } catch {
-    handlePointerLockFailure();
-  }
 }
 
 createStartConfirmationDialog({
@@ -26772,6 +29928,7 @@ titleScreenButton.addEventListener("click", () => {
 
 document.addEventListener("pointerlockchange", () => {
   if (gameOver) {
+    document.body.classList.remove("pointer-locked");
     if (document.pointerLockElement === renderer.domElement) document.exitPointerLock();
     return;
   }
@@ -26779,28 +29936,50 @@ document.addEventListener("pointerlockchange", () => {
     pointerLockPending = false;
     hasPointerLock = true;
     mouseLookFallback = false;
+    document.body.classList.add("pointer-locked");
+    clearPointerLockFailureToast();
     overlay.classList.add("hidden");
     if (navigator.keyboard?.lock) {
       navigator.keyboard.lock(["AltLeft", "Digit1"]).catch((error) => {
         console.warn("Unable to lock the Alt+1 shortcut.", error);
       });
     }
-  } else if (hasPointerLock) {
-    hasPointerLock = false;
-    if (gameStarted) {
+  } else {
+    document.body.classList.remove("pointer-locked");
+    if (hasPointerLock) {
+      hasPointerLock = false;
+      if (gameStarted) {
+        mouseLookFallback = true;
+        if (!suppressPointerUnlockPause) {
+          // Chromium temporarily rejects relocking after its Escape unlock gesture.
+          pointerLockResumeAfter = performance.now() + 1300;
+          pauseGame();
+        }
+      }
+    } else if (!pointerLockPending && !mouseLookFallback && gameStarted) {
       mouseLookFallback = true;
-      if (!suppressPointerUnlockPause) pauseGame();
     }
-  } else if (!pointerLockPending && !mouseLookFallback && gameStarted) {
-    mouseLookFallback = true;
   }
 });
 document.addEventListener("pointerlockerror", handlePointerLockFailure);
+function constrainMountedCamera() {
+  if (!horseRiding.mounted) return;
+  cameraAngle = clampHorseRiderAim(mountedHorseHeading, cameraAngle);
+  if (thirdPersonView) {
+    thirdPersonOrbitAngle = clampHorseRiderAim(mountedHorseHeading, thirdPersonOrbitAngle);
+  }
+}
+
 document.addEventListener("mousemove", (event) => {
   if (!gameStarted || bannerPickerOpen || recruitmentPickerOpen || (document.pointerLockElement !== renderer.domElement && !mouseLookFallback)) return;
   if (godMapViewActive) return;
-  if (thirdPersonView && (orbitingThirdPerson || event.altKey)) {
-    thirdPersonOrbitAngle -= event.movementX * 0.003;
+  if (
+    thirdPersonView &&
+    !horseRiding.mounted &&
+    (orbitingThirdPerson || event.altKey)
+  ) {
+    const turn = -event.movementX * 0.003;
+    thirdPersonOrbitAngle += turn;
     thirdPersonOrbitPitch = THREE.MathUtils.clamp(
       thirdPersonOrbitPitch - event.movementY * 0.0025,
       -0.75,
@@ -26808,7 +29987,11 @@ document.addEventListener("mousemove", (event) => {
     );
     return;
   }
-  cameraAngle -= event.movementX * 0.0025;
+  const turn = -event.movementX * 0.0025;
+  cameraAngle = horseRiding.mounted
+    ? turnHorseRiderCamera(mountedHorseHeading, cameraAngle, turn)
+    : cameraAngle + turn;
+  constrainMountedCamera();
   cameraPitch = THREE.MathUtils.clamp(cameraPitch - event.movementY * 0.0025, -1.3, 1.3);
   if (thirdPersonView) {
     playerFacingAngle = cameraAngle;
@@ -26818,7 +30001,10 @@ document.addEventListener("mousemove", (event) => {
 });
 
 function setGodMapViewActive(active) {
-  if (active) playerGuardHeld = false;
+  if (active) {
+    playerGuardHeld = false;
+    cancelPlayerBowDraw();
+  }
   godMapViewActive = active;
   godMapProjectionDirty = active;
   syncNPCMapVisualVisibility();
@@ -27017,9 +30203,15 @@ function teleportPlayerFromMap(event) {
   const z = THREE.MathUtils.clamp(terrainHit.point.z, -playerLimit, playerLimit);
   const y = getTerrainHeight(x, z);
   if (
+    (horseRiding.mounted && horsePositionBlocked(x, z, y, mountedHorseHeading)) ||
     hitsPlayerObstacle(x, z, y) ||
     overlapsStairArea(x, z, playerCollisionRadius) ||
-    hitsNPC(x, z, y, playerCollisionHeight, playerCollisionRadius)
+    hitsNPC(
+      x, z, y,
+      horseRiding.mounted ? HORSE_RIDER_COLLISION_HEIGHT : playerCollisionHeight,
+      horseRiding.mounted ? HORSE_NPC_PUSH_RADIUS : playerCollisionRadius,
+      horseRiding.mounted,
+    )
   ) {
     showToast("該位置被建築或 NPC 阻擋，請選擇附近空地。");
     return;
@@ -27033,6 +30225,7 @@ function teleportPlayerFromMap(event) {
   }
   for (const position of positions) position.npc.pendingRecruitTeleport = position;
   player.position.set(x, y, z);
+  horseRiding.syncHorse(mountedHorseHeading);
   jumpVelocity = 0;
   playerGrounded = true;
   towerLadderClimb = null;
@@ -27113,14 +30306,20 @@ renderer.domElement.addEventListener("mousedown", (event) => {
     return;
   }
   if (event.button === 0 && gameStarted && !godMapViewActive) {
+    if (event.altKey || (thirdPersonView && orbitingThirdPerson)) {
+      event.preventDefault();
+      return;
+    }
     if (
       !mouseLookFallback &&
+      !pointerLockPending &&
       document.pointerLockElement !== renderer.domElement &&
       typeof renderer.domElement.requestPointerLock === "function"
     ) {
       renderer.domElement.requestPointerLock()?.catch?.(handlePointerLockFailure);
     }
     if (playerEquipment.crossbow) firePlayerCrossbow();
+    else if (playerEquipment.bow) firePlayerBow();
     else attackWithPlayerSword();
   }
 });
@@ -27128,6 +30327,10 @@ renderer.domElement.addEventListener("contextmenu", (event) => {
   if (gameStarted && !godMapViewActive) event.preventDefault();
 });
 window.addEventListener("mouseup", (event) => {
+  if (event.button === 0) {
+    if (event.altKey) cancelPlayerBowDraw();
+    else releasePlayerBowDraw();
+  }
   if (event.button === 2) playerGuardHeld = false;
 });
 
@@ -27138,6 +30341,14 @@ const preventActiveGamePageClose = (event) => {
 };
 
 window.addEventListener("keydown", (event) => {
+  if (questBoard.isOpen()) {
+    if (event.code === "KeyJ" || event.code === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      questBoard.close();
+    }
+    return;
+  }
   if (event.ctrlKey && !event.altKey && event.code === "KeyW") {
     event.preventDefault();
     event.stopImmediatePropagation();
@@ -27151,9 +30362,9 @@ window.addEventListener("keydown", (event) => {
     if (gameStarted) syncOffscreenNPCWorld();
     showToast(
       playerTestState === "enemy-invulnerable"
-        ? "敵對測試已啟用（玩家無敵）：所有敵人都會將玩家視為敵方。"
+        ? "敵對測試已啟用（玩家及騎乘的馬無敵）：敵人會將玩家視為敵方。"
         : playerTestState === "enemy-vulnerable"
-        ? "敵對測試：玩家現在可受傷。"
+        ? "敵對測試：玩家及騎乘的馬現在可受傷。"
         : "敵對測試已停用：玩家恢復無敵且不再被視為敵方。",
     );
     return;
@@ -27172,6 +30383,16 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (settingsDialog.open) return;
+  if (
+    event.code === "KeyJ" &&
+    gameStarted &&
+    !gameOver &&
+    !event.repeat
+  ) {
+    event.preventDefault();
+    openQuestBoard();
+    return;
+  }
   if (recruitmentPickerOpen) {
     if (event.code === "Escape" || event.code === "KeyE") {
       event.preventDefault();
@@ -27187,17 +30408,15 @@ window.addEventListener("keydown", (event) => {
     return;
   }
   if (event.code === "AltLeft" || event.code === "AltRight") {
+    cancelPlayerBowDraw();
     if (gameStarted) event.preventDefault();
     suppressPointerUnlockPause = true;
     window.clearTimeout(suppressPointerUnlockPauseTimer);
-    if (thirdPersonView) orbitingThirdPerson = true;
+    if (thirdPersonView && !horseRiding.mounted) orbitingThirdPerson = true;
   }
   if (event.code === "Escape" && gameStarted) {
     event.preventDefault();
-    if (document.pointerLockElement === renderer.domElement) {
-      document.exitPointerLock();
-    }
-    pauseGame();
+    pauseGameFromEscape();
     return;
   }
   if (event.code === "F3" && gameStarted && !event.repeat) {
@@ -27217,8 +30436,18 @@ window.addEventListener("keydown", (event) => {
   }
   if (event.code === "KeyE" && gameStarted && overlay.classList.contains("hidden") && !event.repeat) {
     event.preventDefault();
+    if (horseRiding.mounted) {
+      if (!playerGrounded) showToast("請等馬落地後再下馬。");
+      else if (!horseRiding.dismount()) showToast("附近沒有安全的下馬位置。");
+      else showToast("已下馬。");
+      return;
+    }
     if (startTowerLadderClimb()) return;
     if (interactWithLordChest()) return;
+    if (!godMapViewActive && playerGrounded && horseRiding.isNearby(cameraAngle)) {
+      horseUnstick.press();
+      return;
+    }
     const distanceToGate = Math.hypot(player.position.x, player.position.z + wallEdge);
     if (isPlayerWithinCentralGateInteractionRange(distanceToGate) && !gateDestroyed) {
       toggleGate();
@@ -27239,11 +30468,13 @@ window.addEventListener("keydown", (event) => {
     if (event.code === "Digit1" || event.code === "Numpad1") {
       event.preventDefault();
       if (!playerEquipment.weaponsAcquired) {
-        showToast("請先到領主大廳的寶箱領取劍與弩。");
+        showToast("請先到領主大廳的寶箱領取劍、弩與弓。");
         return;
       }
       if (playerSwordTransitionTimer > 0) return;
+      cancelPlayerBowDraw();
       playerEquipment.crossbow = false;
+      playerEquipment.bow = false;
       playerSwordEquipped = !playerSwordEquipped;
       playerCombatant.weaponType = playerSwordEquipped ? 0 : -1;
       playerSwordTransitionDirection = playerSwordEquipped ? 1 : -1;
@@ -27253,11 +30484,16 @@ window.addEventListener("keydown", (event) => {
     }
     if (event.code === "Digit2" || event.code === "Numpad2") {
       event.preventDefault();
+      if (horseRiding.mounted) {
+        showToast("騎馬時不能使用弩，請先下馬。");
+        return;
+      }
       if (!playerEquipment.weaponsAcquired) {
-        showToast("請先到領主大廳的寶箱領取劍與弩。");
+        showToast("請先到領主大廳的寶箱領取劍、弩與弓。");
         return;
       }
       if (playerSwordTransitionTimer > 0) return;
+      cancelPlayerBowDraw();
       const equipped = togglePlayerCrossbow(playerEquipment);
       playerCombatant.weaponType = equipped ? 2 : -1;
       if (equipped && playerSwordEquipped) {
@@ -27270,8 +30506,29 @@ window.addEventListener("keydown", (event) => {
       showToast(equipped ? "已拿出弩，按滑鼠左鍵射擊。" : "已收起弩。");
       return;
     }
+    if (event.code === "Digit3" || event.code === "Numpad3") {
+      event.preventDefault();
+      if (!playerEquipment.weaponsAcquired) {
+        showToast("請先到領主大廳的寶箱領取劍、弩與弓。");
+        return;
+      }
+      if (playerSwordTransitionTimer > 0) return;
+      cancelPlayerBowDraw();
+      const equipped = togglePlayerBow(playerEquipment);
+      playerCombatant.weaponType = equipped ? 3 : -1;
+      if (equipped && playerSwordEquipped) {
+        playerSwordEquipped = false;
+        playerSwordTransitionDirection = -1;
+        playerSwordTransitionTimer = playerSwordTransitionDuration;
+      }
+      playerAttackTimer = 0;
+      updateSoldierTorchLights();
+      showToast(equipped ? "已拿出弓，按住滑鼠左鍵拉弓，放開射擊。" : "已收起弓。");
+      return;
+    }
     if (event.code === "Digit0" || event.code === "Numpad0") {
       event.preventDefault();
+      cancelPlayerBowDraw();
       const equipped = togglePlayerTorch(playerEquipment);
       if (equipped && !playerSwordEquipped) playerCombatant.weaponType = -1;
       updateSoldierTorchLights();
@@ -27305,6 +30562,19 @@ window.addEventListener("keydown", (event) => {
       spawnTestFrostwolfExpedition();
       return;
     }
+    if (event.code === "Digit9" || event.code === "Numpad9") {
+      event.preventDefault();
+      if (!thirdPersonTestMode) {
+        showToast("生成游牧盜匪僅限測試模式使用。");
+        return;
+      }
+      spawnTestNPC("bandit", {
+        faction: "nomad-bandit",
+        nomadBandit: true,
+        armyLabel: getNPCFactionArmyLabel("nomad-bandit"),
+      });
+      return;
+    }
   }
   if (["Space", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(event.code)) {
     event.preventDefault();
@@ -27334,7 +30604,10 @@ window.addEventListener("wheel", (event) => {
   godMapProjectionDirty = true;
 }, { passive: false });
 
+window.addEventListener("keydown", releasePointerLockBeforeEscapeDefault, true);
+
 window.addEventListener("keyup", (event) => {
+  if (event.code === "KeyE") horseUnstick.release();
   keys.delete(event.code);
   if (event.code === "AltLeft" || event.code === "AltRight") {
     orbitingThirdPerson = false;
@@ -27352,6 +30625,8 @@ window.addEventListener("keyup", (event) => {
   }
 });
 window.addEventListener("blur", () => {
+  cancelPlayerBowDraw();
+  horseUnstick.cancel();
   keys.clear();
   playerGuardHeld = false;
   orbitingThirdPerson = false;
@@ -27359,10 +30634,13 @@ window.addEventListener("blur", () => {
   window.clearTimeout(suppressPointerUnlockPauseTimer);
   suppressPointerUnlockPause = false;
 });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) horseUnstick.cancel();
+});
 
 window.enableThirdPersonTestMode = () => {
   setThirdPersonTestMode(true);
-  showToast("測試模式已啟用；所有生成皆無數量限制，可重複按 6、7、8。");
+  showToast("測試模式已啟用；所有生成皆無數量限制，可重複按 6、7、8、9。");
 };
 
 window.disableThirdPersonTestMode = () => {
@@ -27506,14 +30784,24 @@ window.simulateWallPatrolProbe = (index, seconds = 30) => {
 };
 
 window.addEventListener("pointerdown", () => {
-  if (!gameStarted && overlay && !overlay.classList.contains("hidden")) {
+  if (
+    !gameStarted &&
+    overlay &&
+    !overlay.classList.contains("hidden") &&
+    !questBoard.isOpen()
+  ) {
     initializeWeaponAudio();
     rainWeather?.startAudio(weaponAudioContext, effectsVolume);
     startTitleMusic();
   }
 }, { passive: true });
 window.addEventListener("keydown", () => {
-  if (!gameStarted && overlay && !overlay.classList.contains("hidden")) {
+  if (
+    !gameStarted &&
+    overlay &&
+    !overlay.classList.contains("hidden") &&
+    !questBoard.isOpen()
+  ) {
     initializeWeaponAudio();
     rainWeather?.startAudio(weaponAudioContext, effectsVolume);
     startTitleMusic();
@@ -27658,6 +30946,9 @@ function updatePlayerTorchLight() {
 }
 
 const npcMapMarkerPosition = new THREE.Vector3();
+const questMarkerProjection = new THREE.Vector3();
+const questTargetScratch = [];
+let questTargetsQuestId = null;
 const visibleMapProjectileInfo = { shooter: null, kind: "" };
 const visibleNPCMapMarkerOptions = {
   npcs: npcCrowd,
@@ -27688,11 +30979,16 @@ const visibleNPCMapMarkerOptions = {
 };
 let visibleNPCMapMarkerElapsed = 0.1;
 
+function projectQuestTarget(x, y, z) {
+  return questMarkerProjection.set(x, y, z).project(camera);
+}
+
 function update(delta, failsafeDelta = delta) {
   getActivePlayerRecruitSiegeOrder();
   processFactionExpeditionInitialization(delta);
   advanceRefugeGateProtection(failsafeDelta);
   elapsed += delta;
+  if (gameStarted) lordHorseLifecycle.update(delta);
   updatePlayerHealthRegeneration(delta);
   const audioStartedAt = performance.now();
   updateScheduledWeaponSounds();
@@ -27713,6 +31009,17 @@ function update(delta, failsafeDelta = delta) {
   playerSwordTransitionTimer = Math.max(0, playerSwordTransitionTimer - delta);
   playerAttackTimer = Math.max(0, playerAttackTimer - delta);
   playerAttackCooldown = Math.max(0, playerAttackCooldown - delta);
+  if (playerBowShotPending) {
+    if (!playerEquipment.bow || !gameStarted || gamePaused || godMapViewActive ||
+        bannerPickerOpen || recruitmentPickerOpen || orbitingThirdPerson ||
+        keys.has("AltLeft") || keys.has("AltRight") || playerSwordTransitionTimer > 0) {
+      cancelPlayerBowDraw();
+    } else {
+      playerBowDrawProgress = Math.min(1, playerBowDrawProgress + delta / (npcAttackDuration * 0.5));
+    }
+  } else {
+    playerBowReleaseRemaining = Math.max(0, playerBowReleaseRemaining - delta);
+  }
   fpsElapsed += delta;
   fpsFrames += 1;
   if (fpsElapsed >= 0.5) {
@@ -27760,6 +31067,7 @@ function update(delta, failsafeDelta = delta) {
   }
   npcOffscreenSyncElapsed += delta;
   if (npcOffscreenSyncElapsed >= 0.5) {
+    if (gameStarted) nomadMountCorpses.tickWithoutWorker(npcOffscreenSyncElapsed);
     npcOffscreenSyncElapsed = 0;
     const offscreenSyncStartedAt = performance.now();
     syncOffscreenNPCWorld();
@@ -27797,10 +31105,21 @@ function update(delta, failsafeDelta = delta) {
   updateVillageRefugeWorldState(delta);
   if (gameStarted) updateBanditRaidState();
   if (gameStarted) {
+    processNomadInvasionSpawns();
     factionExpeditionUpdateElapsed += delta;
     if (isCentralExpeditionGateOpen()) centralExpeditionOpenElapsed += delta;
     if (factionExpeditionUpdateElapsed >= 0.5) {
+      updateBanditCastleZoneFactions();
       updateBanditCampSchedules(factionExpeditionUpdateElapsed);
+      updateNomadInvasions(factionExpeditionUpdateElapsed);
+      for (const npc of npcCrowd) {
+        if ((!npc.renderActive && !npc.debugTestBot) || !npc.alive ||
+            npc.role !== "bandit" || npc.targetCastleId ||
+            Number.isInteger(npc.banditCampId) ||
+            Number.isInteger(npc.nomadInvasionBatchId)) continue;
+        const zone = findBanditCastleApproach(npc.x, npc.z, getNPCFaction(npc), banditCastleZones);
+        if (zone) startBanditCastleSiege(npc, zone);
+      }
       if (!document.hidden) {
         const now = performance.now();
         const campDelta = banditCampReplenishmentLastTime === null
@@ -27854,6 +31173,10 @@ function update(delta, failsafeDelta = delta) {
       updateNPCPathLine(npc);
       continue;
     }
+    if (npc.targetCastleId === "central") cancelAlliedCentralSiege(npc);
+    if (gameStarted && !npc.mountDetached && npc.mount?.phase === "dead") {
+      updateNomadMountCorpse(npc.mount, delta);
+    }
     if (gameStarted && npc.factionExpedition) {
       updateExpeditionThoughtTimers(npc, delta);
     }
@@ -27864,7 +31187,8 @@ function update(delta, failsafeDelta = delta) {
     const runBrain = (npcBrainFrame + index) % 2 === 0;
     const playerCombat = npc.profession !== "recruiter" && (runBrain
       ? updateVisiblePlayerCombat(npc, npc.brainDelta)
-      : npc.targetIndex === PLAYER_COMBATANT_INDEX);
+      : npc.targetIndex === PLAYER_COMBATANT_INDEX ||
+        npc.targetIndex === LORD_HORSE_COMBATANT_INDEX);
     if (playerCombat) {
       if (runBrain) npc.brainDelta = 0;
       applyNPCSeparation(npc, delta);
@@ -27941,6 +31265,7 @@ function update(delta, failsafeDelta = delta) {
   }
   updateActiveSoldierTorchLights();
   updateNPCProjectiles(delta);
+  if (gameStarted) nomadMountCorpses.tickVisible(delta, elapsed);
   updateMapProjectileTrails(delta);
   updateGateRocks(delta);
   updateBloodParticles(delta);
@@ -27958,8 +31283,11 @@ function update(delta, failsafeDelta = delta) {
   if (gameStarted && !godMapViewActive && !bannerPickerOpen && !recruitmentPickerOpen) {
     const currentSurface = getPlayerSurfaceHeight(player.position.x, player.position.z, player.position.y);
     const grounded = playerGrounded;
-    forward.set(-Math.sin(cameraAngle), 0, -Math.cos(cameraAngle));
-    right.set(Math.cos(cameraAngle), 0, -Math.sin(cameraAngle));
+    const movementCameraAngle = horseRiding.mounted
+      ? mountedHorseHeading
+      : cameraAngle;
+    forward.set(-Math.sin(movementCameraAngle), 0, -Math.cos(movementCameraAngle));
+    right.set(Math.cos(movementCameraAngle), 0, -Math.sin(movementCameraAngle));
     moveDirection.set(0, 0, 0);
     if (keys.has("KeyW") || keys.has("ArrowUp")) moveDirection.add(forward);
     if (keys.has("KeyS") || keys.has("ArrowDown")) moveDirection.sub(forward);
@@ -27967,14 +31295,24 @@ function update(delta, failsafeDelta = delta) {
     if (keys.has("KeyA") || keys.has("ArrowLeft")) moveDirection.sub(right);
     if (!towerLadderClimb && moveDirection.lengthSq() > 0) {
       moveDirection.normalize();
-      const speed = keys.has("ShiftLeft") || keys.has("ShiftRight") ? 8.2 : 5.4;
+      const fast = keys.has("ShiftLeft") || keys.has("ShiftRight");
+      const speed = horseRiding.mounted
+        ? getHorseRidingSpeed(PLAYER_RUN_SPEED, fast)
+        : fast ? PLAYER_RUN_SPEED : 5.4;
+      let movementHeading = Math.atan2(-moveDirection.x, -moveDirection.z);
+      if (horseRiding.mounted) {
+        mountedHorseHeading = turnHorseToward(mountedHorseHeading, movementHeading, delta);
+        movementHeading = mountedHorseHeading;
+        moveDirection.set(-Math.sin(movementHeading), 0, -Math.cos(movementHeading));
+      }
       const step = speed * delta;
       const nextX = THREE.MathUtils.clamp(player.position.x + moveDirection.x * step, -playerLimit, playerLimit);
       const nextZ = THREE.MathUtils.clamp(player.position.z + moveDirection.z * step, -playerLimit, playerLimit);
       const canMoveTo = (x, z) => {
         let previousSampleY = player.position.y;
-        for (let sample = 1; sample <= 8; sample += 1) {
-          const progress = sample / 8;
+        const samples = horseRiding.mounted ? 4 : 8;
+        for (let sample = 1; sample <= samples; sample += 1) {
+          const progress = sample / samples;
           const sampleX = THREE.MathUtils.lerp(player.position.x, x, progress);
           const sampleZ = THREE.MathUtils.lerp(player.position.z, z, progress);
           const sampleSurface = getPlayerSurfaceHeight(sampleX, sampleZ, previousSampleY);
@@ -27987,7 +31325,9 @@ function update(delta, failsafeDelta = delta) {
           const sampleY = grounded
             ? Math.max(previousSampleY, sampleSurface)
             : player.position.y;
-          if (hitsPlayerObstacle(sampleX, sampleZ, sampleY)) return false;
+          if (horseRiding.mounted
+            ? horsePositionBlocked(sampleX, sampleZ, sampleY, movementHeading)
+            : hitsPlayerObstacle(sampleX, sampleZ, sampleY)) return false;
           previousSampleY = sampleY;
         }
         return true;
@@ -28046,13 +31386,14 @@ function update(delta, failsafeDelta = delta) {
         getStairSurfaceHeight(player.position.x, player.position.z) !== null ||
         getStairSurfaceHeight(previousPlayerX, previousPlayerZ) !== null;
       if (
-        !onStairRoute &&
+        (!onStairRoute || horseRiding.mounted) &&
         hitsNPC(
           player.position.x,
           player.position.z,
           player.position.y,
-          playerCollisionHeight,
-          playerCollisionRadius,
+          horseRiding.mounted ? HORSE_RIDER_COLLISION_HEIGHT : playerCollisionHeight,
+          horseRiding.mounted ? HORSE_NPC_PUSH_RADIUS : playerCollisionRadius,
+          horseRiding.mounted,
         )
       ) {
         player.position.set(previousPlayerX, previousPlayerY, previousPlayerZ);
@@ -28064,13 +31405,39 @@ function update(delta, failsafeDelta = delta) {
   updatePlayerCombatMotion(playerCombatant, previousPlayerX, previousPlayerZ, delta);
 
   updateGate(delta);
-  if (!thirdPersonView && !godMapViewActive) {
+  const playerMoved = (player.position.x - previousPlayerX) ** 2 +
+    (player.position.z - previousPlayerZ) ** 2 > 0.000001;
+  if (horseRiding.mounted) {
+    horseRiding.syncHorse(mountedHorseHeading);
+    playerFacingAngle = mountedHorseHeading;
+    constrainMountedCamera();
+  }
+  const horseMoving = horseRiding.mounted && playerMoved && playerGrounded;
+  const horseFast = keys.has("ShiftLeft") || keys.has("ShiftRight");
+  const horseReinsHeld = horseRiding.mounted &&
+    !(playerSwordEquipped || playerSwordTransitionTimer > 0 || playerEquipment.bow);
+  const reinHandBob = horseReinsHeld
+    ? Math.sin(elapsed * (horseMoving ? (horseFast ? 12 : 8) : 1.5)) * (horseMoving ? 0.012 : 0.006)
+    : 0;
+  if (lordHorseLifecycle.alive && centralLordHorse &&
+      (player.position.x - centralLordHorse.root.position.x) ** 2 +
+      (player.position.z - centralLordHorse.root.position.z) ** 2 < 6400) {
+    centralLordHorse.update(
+      elapsed,
+      horseMoving,
+      horseFast,
+      horseReinsHeld,
+      playerEquipment.torch,
+      reinHandBob,
+    );
+  }
+  if (!thirdPersonView && !godMapViewActive && !horseRiding.mounted) {
     playerFacingAngle = cameraAngle;
   }
   player.rotation.y = playerFacingAngle;
-  const playerWalk = moveDirection.lengthSq() > 0
-    ? Math.sin(elapsed * 8) * 0.42
-    : 0;
+  const playerWalk = horseRiding.mounted
+    ? Math.sin(elapsed * (playerMoved ? 8 : 1.5)) * (playerMoved ? 0.07 : 0.025)
+    : moveDirection.lengthSq() > 0 ? Math.sin(elapsed * 8) * 0.42 : 0;
   const swordTransitionProgress = playerSwordTransitionTimer > 0
     ? 1 - playerSwordTransitionTimer / playerSwordTransitionDuration
     : 1;
@@ -28106,8 +31473,8 @@ function update(delta, failsafeDelta = delta) {
     THREE.MathUtils.lerp(Math.PI / 2, -Math.PI / 2 - 0.08, swordSheathAngle),
     THREE.MathUtils.lerp(0, Math.PI + 0.42, swordSheathAngle),
   );
-  playerLegs[0].rotation.x = playerWalk;
-  playerLegs[1].rotation.x = -playerWalk;
+  playerLegs[0].rotation.set(horseRiding.mounted ? 0.6 : playerWalk, 0, horseRiding.mounted ? -0.55 : 0);
+  playerLegs[1].rotation.set(horseRiding.mounted ? 0.6 : -playerWalk, 0, horseRiding.mounted ? 0.55 : 0);
   playerArms[0].rotation.set(-playerWalk * 0.72, 0, -0.14);
   const attackProgress = playerAttackTimer > 0
     ? 1 - playerAttackTimer / 0.42
@@ -28138,16 +31505,32 @@ function update(delta, failsafeDelta = delta) {
     playerArms[1].rotation.set(-1.05, 0.18, -0.75);
     playerSword.rotation.set(-0.4, 0, 0.65);
   }
+  const mountedWeapon = horseRiding.mounted &&
+    (playerSwordEquipped || playerSwordTransitionTimer > 0 || playerEquipment.bow);
+  playerUpperBody.rotation.set(
+    0,
+    mountedWeapon
+      ? clampHorseRiderAim(mountedHorseHeading, thirdPersonView && !godMapViewActive ? thirdPersonOrbitAngle : cameraAngle) - mountedHorseHeading
+      : 0,
+    0,
+  );
   const crossbowInHand = playerEquipment.crossbow && playerSwordTransitionTimer <= 0;
+  const bowInHand = playerEquipment.bow && playerSwordTransitionTimer <= 0;
+  const bowAttackMotion = playerBowShotPending
+    ? Math.sin(playerBowDrawProgress * Math.PI * 0.5)
+    : playerBowReleasePull * Math.sin(playerBowReleaseRemaining / (npcAttackDuration * 0.5) * Math.PI * 0.5);
   const firstPersonEquipment = !thirdPersonView && !godMapViewActive;
   playerSword.visible = swordInHand && !(firstPersonEquipment && playerGuarding);
-  setPlayerArmPartsVisible(playerArmParts, thirdPersonView);
+  setPlayerArmPartsVisible(playerArmParts, !firstPersonEquipment || !(crossbowInHand || bowInHand));
   playerEquipmentVisuals.viewGuardSword.visible = firstPersonEquipment && playerGuarding;
   playerEquipmentVisuals.crossbow.visible = crossbowInHand && !firstPersonEquipment;
   playerEquipmentVisuals.viewCrossbow.visible = crossbowInHand && firstPersonEquipment;
+  playerEquipmentVisuals.bow.visible = bowInHand && !firstPersonEquipment;
+  playerEquipmentVisuals.viewBow.visible = bowInHand && firstPersonEquipment;
+  if (bowInHand) playerEquipmentVisuals.updateBowDraw(bowAttackMotion, playerBowReleaseRemaining <= 0);
   playerEquipmentVisuals.torch.visible = playerEquipment.torch && !firstPersonEquipment;
   playerEquipmentVisuals.viewTorch.visible = playerEquipment.torch && firstPersonEquipment;
-  if (crossbowInHand) {
+  if (crossbowInHand || bowInHand) {
     playerArms[0].rotation.set(1.2, 0, -0.3);
     playerArms[1].rotation.set(1.2, 0, 0.3);
   } else if (playerEquipment.torch) {
@@ -28159,10 +31542,17 @@ function update(delta, failsafeDelta = delta) {
   if (crossbowInHand && thirdPersonView && !godMapViewActive) {
     playerEquipmentVisuals.poseCrossbowArms();
     playerEquipmentVisuals.restoreTorchParent();
+  } else if (bowInHand && thirdPersonView && !godMapViewActive) {
+    playerEquipmentVisuals.poseBowArms(bowAttackMotion);
+    playerEquipmentVisuals.restoreTorchParent();
   } else if (playerEquipment.torch && thirdPersonView && !godMapViewActive) {
     playerEquipmentVisuals.poseTorchArm(lordLimbLengthScale);
   } else {
     playerEquipmentVisuals.restoreTorchParent();
+  }
+  if (horseRiding.mounted && !mountedWeapon) {
+    if (!playerEquipment.torch) playerEquipmentVisuals.poseHorseReinArm(0, lordHeightScale, reinHandBob);
+    playerEquipmentVisuals.poseHorseReinArm(1, lordHeightScale, reinHandBob);
   }
   playerSword.scale.x = 1;
   playerSword.scale.y = 1 / (lordLimbLengthScale * drawHandLength);
@@ -28174,8 +31564,9 @@ function update(delta, failsafeDelta = delta) {
   }
   player.rotation.y = playerFacingAngle;
   if (playerEquipment.torch) updatePlayerTorchLight();
-  lordTorso.rotation.y = cut * 0.06 * (1 - recover) -
-    swordReach * playerSwordTransitionDirection * 0.05;
+  lordTorso.rotation.y = mountedWeapon
+    ? 0
+    : cut * 0.06 * (1 - recover) - swordReach * playerSwordTransitionDirection * 0.05;
   lordCape.rotation.z = cut * 0.04 * (1 - recover);
   lordCape.rotation.x = 0.08 + (moveDirection.lengthSq() > 0 ? 0.12 : 0);
   coordinatesLabel.textContent = `${String(Math.round(player.position.x + worldHalfExtent)).padStart(4, "0")} · ${String(Math.round(player.position.z + worldHalfExtent)).padStart(4, "0")}`;
@@ -28204,19 +31595,19 @@ function update(delta, failsafeDelta = delta) {
     player.visible = true;
     camera.position.set(
       player.position.x + Math.sin(thirdPersonOrbitAngle) * 4,
-      player.position.y + 4.05 - thirdPersonOrbitPitch * 2.4,
+      player.position.y + (horseRiding.mounted ? HORSE_RIDER_HEIGHT : 0) + 4.05 - thirdPersonOrbitPitch * 2.4,
       player.position.z + Math.cos(thirdPersonOrbitAngle) * 4,
     );
     camera.lookAt(
       player.position.x,
-      player.position.y + 2.05 * lordHeightScale + thirdPersonOrbitPitch * 2.4,
+      player.position.y + (horseRiding.mounted ? HORSE_RIDER_HEIGHT : 0) + 2.05 * lordHeightScale + thirdPersonOrbitPitch * 2.4,
       player.position.z,
     );
   } else {
     player.visible = true;
     camera.position.set(
       player.position.x - Math.sin(cameraAngle) * 0.28,
-      player.position.y + 1.95 * lordHeightScale,
+      player.position.y + (horseRiding.mounted ? HORSE_RIDER_HEIGHT : 0) + 1.95 * lordHeightScale,
       player.position.z - Math.cos(cameraAngle) * 0.28,
     );
     camera.rotation.set(cameraPitch, cameraAngle, 0, "YXZ");
@@ -28309,6 +31700,7 @@ function update(delta, failsafeDelta = delta) {
     camera.position,
     rainActive && !godMapViewActive,
   );
+  if (questBoard.getTrackedQuestId()) updateQuestObjectiveMarker();
   const thoughtsStartedAt = performance.now();
   drawThoughtBubbles();
   currentFrameSpikeMetrics.thoughtsMs =

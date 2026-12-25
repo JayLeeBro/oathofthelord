@@ -10,7 +10,7 @@ import {
 } from "../src/entities/player-recruitment.js";
 import { runtimeTuning } from "../src/config/runtime-tuning.js";
 import { canRecruitFromOfficer } from "../src/entities/recruitment-officer.js";
-import { chooseCivilianFleeMultiplier, getNPCSpeedMultiplier } from "../src/core/npc-movement-speed.js";
+import { chooseCivilianFleeMultiplier, getNPCSpeedMultiplier, getNPCTravelSpeed } from "../src/core/npc-movement-speed.js";
 import { combat } from "../src/config/game-config.js";
 import {
   findPlayerSiegeSwordHit,
@@ -206,6 +206,7 @@ test("visible recruits use the ordinary soldier running speed", () => {
   const context = {
     npcMovementSpeedMultiplier: runtimeTuning.npcMovementSpeedMultiplier,
     getNPCSpeedMultiplier,
+    getNPCTravelSpeed,
   };
   runInNewContext(`${getFunction("getNPCMovementSpeed")}\n${getFunction("getNPCOffscreenMovementSpeed")}\nthis.visibleSpeed = getNPCMovementSpeed; this.offscreenSpeed = getNPCOffscreenMovementSpeed;`, context);
   const recruit = { speed: 1, playerRecruited: true, aiState: "follow-player" };

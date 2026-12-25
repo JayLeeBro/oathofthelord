@@ -189,6 +189,9 @@ test("castle threat checks ignore allies, civilians, dead and out-of-range enemi
   assert.equal(nearby([{ ...npc, faction: "civilian" }]), false);
   assert.equal(nearby([{ ...npc, role: "civilian" }]), false);
   assert.equal(nearby([{ ...npc, weaponType: -1 }]), false);
+  const nearBanditCastle = (units) => hasNearbyCastleEnemy(units, 0, 0, 75, "bandit", (unit) => unit.faction);
+  assert.equal(nearBanditCastle([{ ...npc, faction: "nomad-bandit" }]), false);
+  assert.equal(nearBanditCastle([{ ...npc, faction: "lord" }]), true);
 });
 
 test("stale Worker gate commands cannot close a safe gate or open it into danger", () => {

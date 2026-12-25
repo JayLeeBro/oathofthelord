@@ -7,10 +7,12 @@ export function createCentralTowerNavigationCollisionBoxes({
   bodyHeight,
   topY,
   passageHalfAngle,
-  segmentCount = 24,
+  segmentCount = 72,
 }) {
   const boxes = [];
   const segmentAngle = Math.PI * 2 / segmentCount;
+  const radiusAt = (height) =>
+    outerRadius + (upperOuterRadius - outerRadius) * (height / bodyHeight);
   for (const tower of positions ?? []) {
     const openingAngles = (tower.passageDirections ?? []).map(([directionX, directionZ]) =>
       (Math.atan2(directionX, directionZ) + Math.PI * 2) % (Math.PI * 2),
@@ -23,14 +25,25 @@ export function createCentralTowerNavigationCollisionBoxes({
         return Math.min(difference, Math.PI * 2 - difference) < passageHalfAngle;
       });
     };
-    const addLevel = (minY, maxY, radius, allowPassages) => {
+    const addLevel = (
+      minY,
+      maxY,
+      lowerRadius,
+      upperRadius,
+      allowPassages,
+    ) => {
       for (let segment = 0; segment < segmentCount; segment += 1) {
         if (hasOpening(segment, allowPassages)) continue;
         let minX = Infinity;
         let maxX = -Infinity;
         let minZ = Infinity;
         let maxZ = -Infinity;
-        for (const offset of [0, 1]) {
+        for (const [offset, radius] of [
+          [0, lowerRadius],
+          [1, lowerRadius],
+          [0, upperRadius],
+          [1, upperRadius],
+        ]) {
           const angle = (segment + offset) * segmentAngle;
           const x = tower.x + Math.sin(angle) * radius;
           const z = tower.z + Math.cos(angle) * radius;
@@ -49,10 +62,22 @@ export function createCentralTowerNavigationCollisionBoxes({
         });
       }
     };
-    addLevel(0, wallTopY, outerRadius, true);
-    addLevel(wallTopY, passageTopY, upperOuterRadius, true);
-    addLevel(passageTopY, bodyHeight, upperOuterRadius, true);
-    addLevel(bodyHeight, topY, upperOuterRadius, false);
+    addLevel(0, wallTopY, outerRadius, radiusAt(wallTopY), false);
+    addLevel(
+      wallTopY,
+      passageTopY,
+      radiusAt(wallTopY),
+      radiusAt(passageTopY),
+      true,
+    );
+    addLevel(
+      passageTopY,
+      bodyHeight,
+      radiusAt(passageTopY),
+      upperOuterRadius,
+      false,
+    );
+    addLevel(bodyHeight, topY, outerRadius, outerRadius, false);
   }
   return boxes;
 }

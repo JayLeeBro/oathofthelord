@@ -13,6 +13,7 @@ import {
 } from "../src/entities/faction-expedition.js";
 
 test("faction expedition policy uses the requested ranges", () => {
+  assert.equal(FACTION_EXPEDITION_POLICY.initialDelaySeconds, 60);
   assert.equal(getInitialFactionExpeditionCount(0), 6);
   assert.equal(getInitialFactionExpeditionCount(0.999999), 12);
   assert.equal(getNextFactionExpeditionDelay(0), 180);
@@ -407,29 +408,23 @@ test("central expedition timer resumes only when the gate is open or destroyed",
   assert.equal(isOpen(), true);
 });
 
-test("initialization assigns timers without spawning initial expedition batches", () => {
+test("initialization schedules the first expedition batch after one minute for every castle", () => {
   const code = readMainFunction("initializeFactionExpeditions", "processFactionExpeditionInitialization");
   const castles = [
     { id: "central", faction: "lord" },
     { id: "allied", faction: "lord" },
     { id: "enemy", faction: "frost" },
   ];
-  const values = [0, 0.5, 1];
   const context = {
     getFactionCastles: () => castles,
     castleExpeditionTimers: new Map(),
     pendingCastleExpeditionBatches: new Map(),
-    chooseFactionExpeditionRoute,
-    getNextFactionExpeditionDelay,
-    getInitialFactionExpeditionCount,
-    isFactionExpeditionSourceAvailable: () => true,
-    random: () => values.length ? values.shift() : 0,
-    console,
+    FACTION_EXPEDITION_POLICY,
   };
   runInNewContext(`${code}\ninitializeFactionExpeditions();`, context);
-  assert.equal(context.castleExpeditionTimers.get("central"), 180);
-  assert.equal(context.castleExpeditionTimers.get("allied"), 390);
-  assert.equal(context.castleExpeditionTimers.get("enemy"), 600);
+  assert.equal(context.castleExpeditionTimers.get("central"), 60);
+  assert.equal(context.castleExpeditionTimers.get("allied"), 60);
+  assert.equal(context.castleExpeditionTimers.get("enemy"), 60);
   assert.equal(context.pendingCastleExpeditionBatches.size, 0);
 });
 
@@ -680,6 +675,50 @@ test("a castle batch retargets from the same source if its target becomes friend
   assert.equal(runInNewContext(`${code}\nspawnFactionExpeditionUnit("lord", oldRoute);`, context), true);
   assert.equal(spawned.sourceCastleId, "home");
   assert.equal(spawned.options.targetCastleId, "enemy");
+});
+
+test("occupied castle expeditions spawn the soldier type for their faction", () => {
+  const code = readMainFunction("spawnFactionExpeditionUnit", "isFactionExpeditionSourceAvailable");
+  const spawns = [];
+  let castles = [];
+  const context = {
+    npcCrowd: [],
+    FACTION_EXPEDITION_POLICY,
+    countAliveFactionExpeditions,
+    chooseFactionExpeditionRoute,
+    getFactionCastles: () => castles,
+    ensureNPCSpawnCapacity() {},
+    isExpeditionSourceGateOpen: () => true,
+    isFactionExpeditionSourceAvailable: () => true,
+    findFactionExpeditionSpawnPosition: () => ({ x: 0, z: 0, groundY: 0 }),
+    spawnFactionNPC: (role, _x, _z, options) => {
+      const npc = { role, options, navPath: [] };
+      spawns.push(npc);
+      return npc;
+    },
+    getFactionRole: (faction) => faction === "lord" ? "soldier" : "bandit",
+    getFactionArmyName: (faction) => faction,
+    getExpeditionSourceExitTarget: () => ({ x: 1, z: 1 }),
+    registerOffscreenNPCSimulation() {},
+    setNPCThought() {},
+    random: () => 0,
+    console,
+  };
+  const spawn = runInNewContext(`${code}\nspawnFactionExpeditionUnit`, context);
+
+  for (const [faction, targetFaction, isNomadBandit] of [
+    ["nomad-bandit", "bandit", true],
+    ["bandit", "nomad-bandit", false],
+  ]) {
+    const source = { id: `${faction}-castle`, faction };
+    const target = { id: `${targetFaction}-castle`, faction: targetFaction };
+    castles = [source, target];
+    assert.equal(spawn(faction, { source, target }), true);
+    const spawned = spawns[spawns.length - 1];
+    assert.equal(spawned.role, "bandit");
+    assert.equal(spawned.options.faction, faction);
+    assert.equal(spawned.options.nomadBandit, isNomadBandit);
+  }
 });
 
 test("reusing a dead expedition resets its identity and initializes randomized soldier skin", () => {

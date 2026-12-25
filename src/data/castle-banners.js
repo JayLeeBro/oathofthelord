@@ -1,26 +1,26 @@
 import { OUTLYING_CASTLE_LAYOUTS } from "./outlying-castles.js";
 
 export const castleBannerPatterns = [
-  { name: "赤地王冠", primary: "#7b2c2b", secondary: "#d8b66b", motif: "crown" },
-  { name: "白獅金紋", primary: "#efe4ca", secondary: "#8f302b", motif: "lion" },
-  { name: "青地銀十字", primary: "#233f55", secondary: "#e7e0cf", motif: "cross" },
-  { name: "金地黑鷹", primary: "#b58a3f", secondary: "#242018", motif: "eagle" },
-  { name: "雙斜騎紋", primary: "#2d5146", secondary: "#e0d4b4", motif: "chevron" },
-  { name: "四分王盾", primary: "#6e292b", secondary: "#d6b15f", motif: "quartered" },
-  { name: "雙斧北衛", primary: "#333b43", secondary: "#d5d0bd", motif: "axes" },
-  { name: "日輪長劍", primary: "#8a552b", secondary: "#f0cf73", motif: "sun" },
-  { name: "蒼穹百合", primary: "#29466b", secondary: "#f0e7ce", motif: "fleur" },
-  { name: "黑地白塔", primary: "#282a27", secondary: "#ddd4bd", motif: "tower" },
-  { name: "赤白狼牙", primary: "#782e31", secondary: "#ece0c4", motif: "teeth" },
-  { name: "金星綠地", primary: "#315442", secondary: "#e0b956", motif: "star" },
-  { name: "紅獅之誓", primary: "#7b2528", secondary: "#f0d59a", motif: "redLion" },
-  { name: "青龍黑潮", primary: "#1f3945", secondary: "#9cc8bb", motif: "dragon" },
-  { name: "白鹿雪原", primary: "#e8dfc9", secondary: "#744b36", motif: "stag" },
-  { name: "王家金船", primary: "#29485b", secondary: "#d8b25d", motif: "ship" },
-  { name: "劍盾守望", primary: "#5b342b", secondary: "#ddd1b5", motif: "swordShield" },
-  { name: "白玫瑰庭", primary: "#31553c", secondary: "#efe4cf", motif: "rose" },
-  { name: "雙月夜衛", primary: "#252d49", secondary: "#d6d8e0", motif: "moons" },
-  { name: "鐵門堡徽", primary: "#51463a", secondary: "#c7a35b", motif: "gateCrest" },
+  { name: "赤地王冠", selectionName: "王冠", primary: "#7b2c2b", secondary: "#d8b66b", motif: "crown" },
+  { name: "白獅金紋", selectionName: "雄獅紋", primary: "#efe4ca", secondary: "#8f302b", motif: "lion" },
+  { name: "青地銀十字", selectionName: "十字", primary: "#233f55", secondary: "#e7e0cf", motif: "cross" },
+  { name: "金地黑鷹", selectionName: "飛鷹", primary: "#b58a3f", secondary: "#242018", motif: "eagle" },
+  { name: "雙斜騎紋", selectionName: "雙斜騎紋", primary: "#2d5146", secondary: "#e0d4b4", motif: "chevron" },
+  { name: "四分王盾", selectionName: "四分王盾", primary: "#6e292b", secondary: "#d6b15f", motif: "quartered" },
+  { name: "雙斧北衛", selectionName: "雙斧北衛", primary: "#333b43", secondary: "#d5d0bd", motif: "axes" },
+  { name: "日輪長劍", selectionName: "日輪長劍", primary: "#8a552b", secondary: "#f0cf73", motif: "sun" },
+  { name: "蒼穹百合", selectionName: "百合", primary: "#29466b", secondary: "#f0e7ce", motif: "fleur" },
+  { name: "黑地白塔", selectionName: "城塔", primary: "#282a27", secondary: "#ddd4bd", motif: "tower" },
+  { name: "赤白狼牙", selectionName: "狼牙", primary: "#782e31", secondary: "#ece0c4", motif: "teeth" },
+  { name: "金星綠地", selectionName: "星芒", primary: "#315442", secondary: "#e0b956", motif: "star" },
+  { name: "紅獅之誓", selectionName: "獅之誓", primary: "#7b2528", secondary: "#f0d59a", motif: "redLion" },
+  { name: "青龍黑潮", selectionName: "飛龍", primary: "#1f3945", secondary: "#9cc8bb", motif: "dragon" },
+  { name: "白鹿雪原", selectionName: "鹿角", primary: "#e8dfc9", secondary: "#744b36", motif: "stag" },
+  { name: "王家金船", selectionName: "王家之船", primary: "#29485b", secondary: "#d8b25d", motif: "ship" },
+  { name: "劍盾守望", selectionName: "劍盾守望", primary: "#5b342b", secondary: "#ddd1b5", motif: "swordShield" },
+  { name: "白玫瑰庭", selectionName: "玫瑰", primary: "#31553c", secondary: "#efe4cf", motif: "rose" },
+  { name: "雙月夜衛", selectionName: "雙月夜衛", primary: "#252d49", secondary: "#d6d8e0", motif: "moons" },
+  { name: "鐵門堡徽", selectionName: "鐵門堡徽", primary: "#51463a", secondary: "#c7a35b", motif: "gateCrest" },
 ];
 
 export const LORD_FACTION_COLOR = "#245a9f";
@@ -38,7 +38,7 @@ export function getLordCastleBannerPattern(index) {
 
 export function getOutlyingFactionBannerPattern(faction, lordPatternIndex) {
   if (faction === "lord") return getLordCastleBannerPattern(lordPatternIndex);
-  if (faction === "bandit") return BANDIT_FACTION_BANNER;
+  if (faction === "bandit" || faction === "nomad-bandit") return BANDIT_FACTION_BANNER;
   const layout = OUTLYING_CASTLE_LAYOUTS.find((entry) => entry.faction === faction);
   const pattern = layout && castleBannerPatterns[layout.bannerPatternIndex];
   if (!pattern) throw new Error(`Missing banner pattern for faction: ${faction}`);

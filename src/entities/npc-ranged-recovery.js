@@ -4,6 +4,7 @@ export function isRangedSoldier(npc, isCentralDefender = false) {
     (
       npc.role === "bandit" &&
       (
+        npc.faction === "nomad-bandit" ||
         npc.homeCastleId ||
         npc.targetCastleId ||
         npc.occupationGarrison ||
@@ -43,6 +44,60 @@ export function isRangedTargetSuppressed(npc, targetIndex, clearShot) {
     npc.rangedAdvanceUntilClear = false;
     return false;
   }
+  return true;
+}
+
+export function isNomadRetreatPosition(npc, target, x, z) {
+  return Math.hypot(x - target.x, z - target.z) >=
+    Math.hypot(npc.x - target.x, npc.z - target.z) + 4;
+}
+
+export function prepareNomadArcherRetreat(npc, target, delta, findPosition) {
+  npc.nomadRetreatRetry = Math.max(0, (npc.nomadRetreatRetry ?? 0) - delta);
+  if (
+    npc.mount?.phase !== "mounted" ||
+    npc.weaponType !== 3 ||
+    !target?.alive ||
+    (npc.nomadRetreatActive && npc.rangedFiringTargetIndex !== target.index)
+  ) {
+    if (npc.nomadRetreatActive) npc.rangedFiringActive = false;
+    npc.nomadRetreatActive = false;
+    return false;
+  }
+  if (npc.nomadRetreatActive) return true;
+  if (
+    npc.nomadRetreatRetry > 0 ||
+    Math.hypot(target.x - npc.x, target.z - npc.z) >= 8
+  ) return false;
+  npc.nomadRetreatRetry = 1.5;
+  if (!findPosition(npc, target)) return false;
+  npc.nomadRetreatActive = true;
+  npc.rangedFiringActive = true;
+  return true;
+}
+
+export function prepareNomadArcherFiringPosition(npc, target, delta, blocked, findPosition) {
+  if (
+    !target?.alive ||
+    npc.rangedFiringTargetIndex !== target.index ||
+    !blocked
+  ) {
+    npc.rangedFiringActive = false;
+  }
+  if (!target?.alive || !blocked) {
+    npc.rangedFiringTargetIndex = -1;
+    npc.rangedBlockedTimer = 0;
+    npc.rangedBlockedTargetIndex = -1;
+    return false;
+  }
+  if (npc.rangedFiringActive) return true;
+  if (!updateRangedBlockedTimer(npc, target.index, true, delta)) return false;
+  npc.rangedAdvanceTimer = 0;
+  npc.rangedAdvanceTargetIndex = -1;
+  npc.rangedAdvanceUntilClear = false;
+  if (!findPosition(npc, target)) return false;
+  npc.rangedFiringActive = true;
+  npc.nomadOrbitActive = false;
   return true;
 }
 

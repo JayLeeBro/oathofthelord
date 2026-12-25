@@ -1,7 +1,24 @@
+import { RECRUITMENT_OFFICER_RESPAWN_SECONDS } from "./recruitment-officer.js";
+
+const SPECIALIST_RESPAWN_SECONDS = 300;
+
+export function getSpecialistDeathMessage(npc) {
+  if (npc.role === "civilian" && npc.profession === "artisan") {
+    return `工匠已陣亡，預計 ${SPECIALIST_RESPAWN_SECONDS / 60} 分鐘後復活。`;
+  }
+  if (npc.role === "civilian" && npc.profession === "chef") {
+    return `廚師已陣亡，預計 ${SPECIALIST_RESPAWN_SECONDS / 60} 分鐘後復活。`;
+  }
+  if (npc.role === "soldier" && npc.profession === "recruiter") {
+    return `招募官已陣亡，城塞無戰鬥持續 ${RECRUITMENT_OFFICER_RESPAWN_SECONDS / 60} 分鐘後可復活。`;
+  }
+  return null;
+}
+
 export function scheduleSpecialistRespawn(npc, now) {
   if (npc.role !== "civilian" ||
       (npc.profession !== "artisan" && npc.profession !== "chef")) return;
-  npc.specialistRespawnAt = now + 300;
+  npc.specialistRespawnAt = now + SPECIALIST_RESPAWN_SECONDS;
 }
 
 export function findSpecialistRespawnPosition(centerX, frontZ, isWalkable) {

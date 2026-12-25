@@ -5,9 +5,12 @@ import { runInNewContext } from "node:vm";
 import {
   FACTIONS,
   getFactionArmyName,
+  getFactionName,
   getFactionRole,
   getOtherCastleAttackFactions,
 } from "../src/data/factions.js";
+import { getOutlyingFactionArmyLabel } from "../src/entities/outlying-castle-garrison.js";
+import { areAlliedFactions } from "../src/core/faction-relationships.js";
 import {
   BANDIT_FACTION_BANNER,
   castleBannerPatterns,
@@ -30,6 +33,9 @@ test("registered factions provide role and army labels", () => {
   assert.equal(getFactionRole("bandit"), "bandit");
   assert.equal(getFactionRole("emerald-covenant"), "soldier");
   assert.equal(getFactionArmyName("frostwolf-clan"), "霜狼部");
+  assert.equal(getFactionName("nomad-bandit"), "游牧盜匪派");
+  assert.equal(getFactionArmyName("nomad-bandit"), "游牧盜匪");
+  assert.equal(getOutlyingFactionArmyLabel("nomad-bandit"), "游牧盜匪派");
 });
 
 test("attack faction list excludes the defending faction", () => {
@@ -48,6 +54,7 @@ test("outlying occupation selects the occupying faction's banner", () => {
   }
   assert.deepEqual(getOutlyingFactionBannerPattern("lord", 2), getLordCastleBannerPattern(2));
   assert.equal(getOutlyingFactionBannerPattern("bandit", 2), BANDIT_FACTION_BANNER);
+  assert.equal(getOutlyingFactionBannerPattern("nomad-bandit", 2), BANDIT_FACTION_BANNER);
   assert.throws(() => getOutlyingFactionBannerPattern("unknown", 2), /Missing banner pattern/);
 });
 
@@ -62,6 +69,28 @@ function getMainFunction(name) {
   assert.ok(start >= 0 && end > start);
   return mainSource.slice(start, end + 2);
 }
+
+test("crosshair labels name nomad bandits explicitly", () => {
+  const context = {
+    getNPCFaction: (npc) => npc.faction,
+    getNPCFactionArmyLabel: getFactionArmyName,
+    getNPCFactionName: (faction) => faction === "bandit" ? "強盜" : faction,
+  };
+  runInNewContext([
+    getMainFunction("getNPCFactionLabel"),
+    getMainFunction("getNPCDisplayProfession"),
+    "this.getFactionLabel = getNPCFactionLabel;",
+    "this.getProfessionLabel = getNPCDisplayProfession;",
+  ].join("\n"), context);
+  const nomad = {
+    role: "bandit",
+    faction: "nomad-bandit",
+    armyFactionLabel: "nomad-bandit",
+  };
+  assert.equal(context.getFactionLabel(nomad), "游牧盜匪");
+  assert.equal(context.getProfessionLabel(nomad), "游牧盜匪");
+  assert.equal(context.getFactionLabel({ role: "bandit", faction: "bandit" }), "強盜");
+});
 
 function createOutlyingBannerHarness() {
   const pendingLoads = [];
@@ -167,6 +196,90 @@ test("outlying castle capture applies the occupier banner through the shared dam
   assert.match(marker.image.alt, /霜狼部/);
 });
 
+test("bandit occupation displays the faction label on the outlying castle", () => {
+  const { context, castle, marker } = createOutlyingBannerHarness();
+  Object.assign(castle, {
+    id: "outer",
+    health: 1,
+    maxHealth: 500,
+    maxGateHealth: 500,
+  });
+  marker.querySelector = (selector) => selector === "img"
+    ? marker.image
+    : { replaceChildren(value) { marker.factionLabel = value; } };
+  Object.assign(context, {
+    getNPCFaction: (npc) => npc.faction,
+    getOutlyingFactionArmyLabel: () => "強盜",
+    getFactionSpawningPolicy: () => ({
+      defenderSpawnMinSeconds: 1,
+      defenderSpawnMaxSeconds: 2,
+    }),
+    outlyingGarrisonReplenishmentTimers: new Map(),
+    outlyingGarrisonPlans: new Map(),
+    npcCrowd: [],
+    random: () => 0,
+    refreshCombatantCaches() {},
+    updateNPCPopulationLabels() {},
+    syncOffscreenNPCWorld() {},
+    updateOutlyingCastleFactionVisuals: context.update,
+    setNPCThought() {},
+    showToast() {},
+    checkTerritoryVictory() {},
+  });
+  runInNewContext(
+    `${getMainFunction("damageOutlyingCastle")}\nthis.damage = damageOutlyingCastle;`,
+    context,
+  );
+  context.damage(castle, { faction: "bandit" }, 1);
+  assert.equal(castle.faction, "bandit");
+  assert.equal(castle.factionName, "強盜派");
+  assert.equal(marker.factionLabel, "強盜派");
+  assert.match(marker.image.alt, /強盜派/);
+});
+
+test("nomad capture updates the outlying faction label and banner without an English fallback", () => {
+  const { context, castle, marker, pendingLoads } = createOutlyingBannerHarness();
+  Object.assign(castle, {
+    id: "outer", health: 1, maxHealth: 500, maxGateHealth: 500,
+  });
+  marker.querySelector = selector => selector === "img"
+    ? marker.image : { replaceChildren(value) { marker.factionLabel = value; } };
+  Object.assign(context, {
+    getNPCFaction: npc => npc.faction,
+    getOutlyingFactionArmyLabel,
+    getNPCFactionArmyLabel: getFactionArmyName,
+    areAlliedFactions,
+    getFactionSpawningPolicy: () => ({
+      defenderSpawnMinSeconds: 1, defenderSpawnMaxSeconds: 2,
+    }),
+    outlyingGarrisonReplenishmentTimers: new Map(),
+    outlyingGarrisonPlans: new Map(),
+    npcCrowd: [],
+    random: () => 0,
+    refreshCombatantCaches() {},
+    updateNPCPopulationLabels() {},
+    syncOffscreenNPCWorld() {},
+    updateOutlyingCastleFactionVisuals: context.update,
+    setNPCThought() {},
+    showToast() {},
+    checkTerritoryVictory() {},
+  });
+  runInNewContext(
+    `${getMainFunction("damageOutlyingCastle")}\nthis.damage = damageOutlyingCastle;`,
+    context,
+  );
+  context.damage(castle, { faction: "nomad-bandit", role: "bandit" }, 1);
+  assert.equal(castle.faction, "nomad-bandit");
+  assert.equal(castle.factionName, "游牧盜匪派");
+  assert.equal(marker.factionLabel, "游牧盜匪派");
+  assert.match(marker.image.alt, /游牧盜匪派/);
+  assert.equal(castle.health, 500);
+  assert.equal(castle.gateHealth, 500);
+  const texture = {};
+  pendingLoads[0](texture);
+  assert.equal(castle.bannerMaterial.map, texture);
+});
+
 test("capturing an outlying castle does not convert camp raiders into garrison", () => {
   const { context, castle, marker } = createOutlyingBannerHarness();
   Object.assign(castle, {
@@ -256,6 +369,10 @@ test("central capture updates both banners for each occupying faction", () => {
     castleHealth: 1,
     castleMaxHealth: 1,
     castleDefenseAlert: true,
+    castleHitAnimationTimer: 0,
+    npcOffscreenSyncElapsed: 0,
+    soldierSpawnTimer: 0,
+    banditSpawnTimer: 0,
     gateHitAnimationDuration: 1,
     selectedCastleBannerPattern: 2,
     castleBannerMaterial: { map: previous },
@@ -265,8 +382,8 @@ test("central capture updates both banners for each occupying faction", () => {
     renderer: { capabilities: { getMaxAnisotropy: () => 1 } },
     getOutlyingFactionBannerPattern,
     getNPCFaction: (npc) => npc.faction,
-    getNPCFactionName: (faction) => faction,
-    getNPCFactionArmyLabel: (faction) => faction,
+    getNPCFactionName: faction => faction === "nomad-bandit" ? getFactionName(faction) : faction,
+    getNPCFactionArmyLabel: faction => faction === "nomad-bandit" ? getFactionArmyName(faction) : faction,
     createBanditBannerPreview: () => "bandit-preview",
     createCastleBannerTexture: (pattern) => ({
       pattern, userData: { preview: `${pattern.name}-preview` },
@@ -278,6 +395,7 @@ test("central capture updates both banners for each occupying faction", () => {
     setNPCThought() {},
     showToast() {},
     checkTerritoryDefeat() { defeatChecks += 1; },
+    checkTerritoryVictory() {},
   };
   runInNewContext([
     getMainFunction("updateCastleBannerMaterial"),
@@ -285,7 +403,7 @@ test("central capture updates both banners for each occupying faction", () => {
     getMainFunction("damageCastle"),
     "this.capture = damageCastle;",
   ].join("\n"), context);
-  for (const faction of ["bandit", ...OUTLYING_CASTLE_LAYOUTS.map((layout) => layout.faction), "lord"]) {
+  for (const faction of ["bandit", "nomad-bandit", ...OUTLYING_CASTLE_LAYOUTS.map((layout) => layout.faction), "lord"]) {
     context.castleDefenseAlert = true;
     context.capture(1, { faction });
     const pattern = getOutlyingFactionBannerPattern(faction, 2);
@@ -294,14 +412,18 @@ test("central capture updates both banners for each occupying faction", () => {
       context.mapCastleBanner.src,
       faction === "bandit" ? "bandit-preview" : `${pattern.name}-preview`,
     );
-    assert.equal(context.mapCastleFaction.textContent, faction === "lord" ? "領主派" : faction);
+    assert.equal(
+      context.mapCastleFaction.textContent,
+      faction === "lord" ? "領主派" : faction === "nomad-bandit" ? "游牧盜匪派" : faction,
+    );
   }
   assert.equal(previous.disposed, true);
-  assert.equal(defeatChecks, OUTLYING_CASTLE_LAYOUTS.length + 2);
+  assert.equal(defeatChecks, OUTLYING_CASTLE_LAYOUTS.length + 3);
 });
 
 test("changing the lord banner refreshes only lord-owned outlying castles", () => {
   const updated = [];
+  const toasts = [];
   const castles = [{ faction: "lord" }, { faction: "frostwolf-clan" }];
   const options = [0, 2].map((index) => ({
     dataset: { pattern: String(index) },
@@ -323,7 +445,7 @@ test("changing the lord banner refreshes only lord-owned outlying castles", () =
     bannerPatternGrid: { querySelectorAll: () => options },
     titleLordBanner: {},
     closeCastleBannerPicker() {},
-    showToast() {},
+    showToast: (message) => toasts.push(message),
   };
   runInNewContext(
     `${getMainFunction("updateCastleBannerSelection")}\nthis.select = updateCastleBannerSelection;`,
@@ -331,8 +453,11 @@ test("changing the lord banner refreshes only lord-owned outlying castles", () =
   );
   context.select(0, false);
   assert.equal(context.titleLordBanner.src, "lord-banner-0");
+  assert.equal(context.bannerSelectionLabel.textContent, "目前旗幟：王冠");
   context.select(2);
   assert.equal(context.titleLordBanner.src, "lord-banner-2");
+  assert.equal(context.bannerSelectionLabel.textContent, "目前旗幟：十字");
+  assert.equal(toasts[0], "領主旗幟已更換為「十字」。");
   assert.deepEqual(updated, [castles[0]]);
 });
 

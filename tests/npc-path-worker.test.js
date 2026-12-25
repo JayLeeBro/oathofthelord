@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { sampleNavigationHeight } from "../src/core/navigation-height.js";
 import { roadCost } from "../src/core/roads.js";
 import { createStaticObstacles, sendStaticObstacles } from "../src/core/static-obstacles.js";
+import { isCentralWallNavigationPosition } from "../src/core/central-wall-navigation.js";
 import {
   getOutlyingRampApproachPosition,
   getOutlyingWorldPosition,
@@ -27,7 +28,7 @@ function runPath(obstacles, options = {}) {
     },
   };
   runInNewContext(source.replace(/^import .*;\r?\n/gm, ""), {
-    self, sampleNavigationHeight, roadCost, createStaticObstacles,
+    self, sampleNavigationHeight, roadCost, createStaticObstacles, isCentralWallNavigationPosition,
   });
   if (options.staticBoxes) {
     sendStaticObstacles({ postMessage: data => self.onMessage({ data }) }, options.staticBoxes);
@@ -40,7 +41,7 @@ function runPath(obstacles, options = {}) {
         startZ: options.startZ ?? 0,
         goalX: options.goalX ?? 3,
         goalZ: options.goalZ ?? 0,
-        radius: 0.5,
+        radius: options.radius ?? 0.5,
         height: options.height ?? 1.8,
         cellSize: 1,
         maxNodes: options.maxNodes ?? 1200,
@@ -49,6 +50,7 @@ function runPath(obstacles, options = {}) {
         obstacles,
         terrain: options.terrain ?? null,
         walkableSurfaces: options.walkableSurfaces ?? [],
+        centralWall: options.centralWall,
       },
     },
   });
@@ -79,6 +81,77 @@ test("tower paths retain configured ground passages", () => {
 
   assert.equal(result.path.length, 6);
   assert.ok(result.path.every((waypoint) => waypoint.z === 0));
+});
+
+test("central wall recovery routes around a blocker without dropping to the courtyard", () => {
+  const centralWall = { extent: 30, halfWidth: 3, groundY: 7, towerRadius: 4, towers: [] };
+  const result = runPath([], {
+    startX: -8, startZ: -30, goalX: 8, goalZ: -30,
+    centralWall,
+    terrain: { formula: "layered-hill", plateauRadius: 100, maxStepHeight: 0.35 },
+    boxes: [{
+      minX: -1, maxX: 1, minZ: -31, maxZ: -29, minY: 7, maxY: 9,
+    }],
+    staticBoxes: [{
+      minX: -30, maxX: 30, minZ: -33, maxZ: -27, minY: 0, maxY: 7,
+    }],
+  });
+  assert.ok(result.path.length > 0);
+  assert.ok(result.path.some(point => Math.abs(point.z + 30) >= 2));
+  assert.ok(result.path.every(point => isCentralWallNavigationPosition(centralWall, point.x, point.z)));
+  assert.deepEqual(result.path[result.path.length - 1], { x: 8, z: -30 });
+});
+
+test("central wall paths escape a pushed tower interior through its configured doorway", () => {
+  const tower = {
+    x: -30, z: -30, radius: 3.66, innerRadius: 3.09,
+    passageDirections: [[1, 0], [0, 1]], passageHalfAngle: Math.PI / 14,
+  };
+  const result = runPath([tower], {
+    startX: -31.881614096133738, startZ: -28.381291198955267,
+    goalX: -30, goalZ: 30, radius: 0.6,
+    centralWall: {
+      extent: 30, halfWidth: 2.4, groundY: 6.8,
+      towerRadius: 3.18, towers: [tower],
+    },
+  });
+  assert.ok(result.path.length > 0);
+  assert.equal(result.path[result.path.length - 1].x, -30);
+  assert.equal(result.path[result.path.length - 1].z, 30);
+  const mainSource = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
+  const collisionSource = mainSource.slice(
+    mainSource.indexOf("function hitsTower("),
+    mainSource.indexOf("function getTowerInteriorFloorRadius("),
+  );
+  const hitsTower = runInNewContext(`${collisionSource}\nhitsTower;`, {
+    towerPositions: [tower], wallTopY: 6.8, towerPassageTopY: 9.8,
+    towerPassageClearanceHeight: 2.4, towerPassageHalfAngle: Math.PI / 14,
+    towerInwardWallExtra: 0.48, towerBodyHeight: 12, towerOuterRadius: 4,
+    fortificationScale: 0.4, towerRadiusAt: y => 4 - 0.05 * y,
+  });
+  let previous = { x: -31.881614096133738, z: -28.381291198955267 };
+  for (const point of result.path) {
+    const samples = Math.max(1, Math.ceil(Math.hypot(point.x - previous.x, point.z - previous.z) / 0.1));
+    for (let sample = 1; sample <= samples; sample += 1) {
+      const progress = sample / samples;
+      assert.equal(hitsTower(
+        previous.x + (point.x - previous.x) * progress,
+        previous.z + (point.z - previous.z) * progress, 6.8, 1.8, 0.6,
+      ), false);
+    }
+    previous = point;
+  }
+});
+
+test("tower interior clearance does not make its solid wall passable", () => {
+  const result = runPath([{
+    x: 0, z: 0, radius: 4, innerRadius: 2.8,
+    passageDirections: [[0, 1]], passageHalfAngle: Math.PI / 14,
+  }], { startX: -1, startZ: 1, goalX: 6, goalZ: 0 });
+  assert.ok(result.path.length > 0);
+  assert.ok(result.path.some(point => point.z >= 4));
+  assert.equal(result.path[result.path.length - 1].x, 6);
+  assert.equal(result.path[result.path.length - 1].z, 0);
 });
 
 test("tower paths remain blocked away from configured passages", () => {

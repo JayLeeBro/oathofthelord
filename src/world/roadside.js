@@ -7,6 +7,7 @@ const TREE_CHUNK_SIZE = 192;
 const TREE_POSITION_CELL_SIZE = 3;
 const FOREST_TREE_SPACING = 9;
 const FOREST_AREA_COUNT = 32;
+const TREE_HEIGHT_SCALE = 1.7;
 
 export function paintRoads(material, worldSize) {
   const canvas = document.createElement("canvas");
@@ -296,15 +297,15 @@ export function createGroves(
     trunks.userData.sceneCollision = true;
     for (let i = 0; i < chunk.trees.length; i++) {
       const { x, y, z, scale, colorIndices } = chunk.trees[i];
-      matrix.makeScale(scale, scale, scale)
+      matrix.makeScale(scale, scale * TREE_HEIGHT_SCALE, scale)
         .setPosition(x - chunk.x, y - bottom, z - chunk.z);
       trunks.setMatrixAt(i, matrix);
       for (let j = 0; j < 3; j++) {
         const width = scale * (1.05 - j * 0.13);
-        matrix.makeScale(width, scale, width)
+        matrix.makeScale(width, scale * TREE_HEIGHT_SCALE, width)
           .setPosition(
             x - chunk.x,
-            y - bottom + scale * (2.15 + j * 0.82),
+            y - bottom + scale * TREE_HEIGHT_SCALE * (2.15 + j * 0.82),
             z - chunk.z,
           );
         crowns.setMatrixAt(i * 3 + j, matrix);

@@ -57,8 +57,13 @@
         <strong id="heading-label">北</strong>
       </div>
 
-      <div id="gate-prompt" class="gate-prompt" hidden>
-        <kbd>E</kbd><span id="gate-prompt-label">開啟城門</span>
+      <div class="interaction-prompts">
+        <div id="gate-prompt" class="gate-prompt" hidden>
+          <kbd>E</kbd><span id="gate-prompt-label">開啟城門</span>
+        </div>
+        <div id="horse-unstick-prompt" class="gate-prompt" hidden>
+          <kbd>E</kbd><span>長按 2 秒讓馬脫困</span>
+        </div>
       </div>
 
       <button id="map-return-button" class="map-return-button" type="button" hidden>
@@ -69,6 +74,7 @@
         <span class="mouse-icon" aria-hidden="true"></span>
         <span>按住滑鼠左鍵拖曳地圖 · 滾輪縮放 · 測試模式雙擊空地傳送</span>
       </div>
+      <canvas id="quest-target-marker-layer" class="quest-target-marker-layer" aria-hidden="true" hidden></canvas>
       <div id="map-player-marker" class="map-player-marker" hidden aria-label="玩家位置與朝向">
         <svg viewBox="0 0 40 48" aria-hidden="true">
           <path d="M20 2 36 43 24 34H16L4 43Z"></path>
@@ -85,39 +91,15 @@
       <div class="player-health-hud">
         <div class="player-health-reading"><span>領主生命</span><strong id="player-health">--</strong></div>
         <progress id="player-health-bar" max="1" value="1" aria-label="領主生命值"></progress>
+        <div id="lord-horse-health" class="horse-health" hidden>
+          <div class="player-health-reading"><span>領主的馬</span><strong id="lord-horse-health-value">150 / 150</strong></div>
+          <progress id="lord-horse-health-bar" max="150" value="150" aria-label="領主的馬生命值"></progress>
+        </div>
       </div>
 
       <footer class="bottom-bar">
         <div class="region-label"><span>座標</span><strong id="coordinates">00 · 00</strong></div>
       </footer>
-
-      <section id="overlay" class="overlay">
-        <div class="overlay-test-notice">目前遊戲僅測試階段，不會有好體驗</div>
-        <div class="overlay-card">
-          <div class="title-copyright">© 2026 JayLeeBro 個人製作</div>
-          <div class="overlay-kicker"><span class="kicker-line"></span> 中世紀領主 <span class="kicker-line"></span></div>
-          <div class="title-emblems">
-            <div class="title-crest" aria-hidden="true"><span>領</span></div>
-            <img id="title-lord-banner" class="title-lord-banner" alt="領主派系旗幟">
-          </div>
-          <h1 id="overlay-title">領主之誓<br /><span>守護你的封地</span></h1>
-          <p id="overlay-copy">各處狼煙再起，四處皆是險境。<br />巡視領地、守護人民、城塞防守、探索四方，發揮你的領主精神。</p>
-          <div class="overlay-actions">
-            <button id="start-button" class="start-button" type="button">
-              <span id="button-label">開始遊戲</span><span class="button-arrow" aria-hidden="true">◆</span>
-            </button>
-            <button id="unstick-button" class="start-button unstick-button" type="button" hidden>
-              <span>卡住脫離</span><span class="button-arrow" aria-hidden="true">↗</span>
-            </button>
-            <button id="title-screen-button" class="start-button unstick-button title-screen-button" type="button" hidden>
-              <span>返回標題畫面</span><span class="button-arrow" aria-hidden="true">⌂</span>
-            </button>
-          </div>
-          <button id="settings-button" class="settings-button" type="button">設定</button>
-          <button id="controls-button" class="settings-button controls-button" type="button">操作提示</button>
-        </div>
-        <div class="overlay-index"><span>你的領地</span><strong>中央城塞</strong></div>
-      </section>
 
       <dialog id="start-confirmation-dialog" class="settings-dialog start-confirmation-dialog" aria-labelledby="start-confirmation-title">
         <h2 id="start-confirmation-title">領主的使命</h2>
@@ -134,17 +116,36 @@
           <dt><kbd>Shift</kbd></dt><dd>加速移動</dd>
           <dt><kbd>Space</kbd></dt><dd>跳躍</dd>
           <dt>移動滑鼠</dt><dd>環顧四周</dd>
-          <dt><kbd>E</kbd></dt><dd>互動、開關城門、使用梯子或寶箱</dd>
-          <dt><kbd>1</kbd> / <kbd>2</kbd></dt><dd>拔出或收起劍／弩（先從領主大廳寶箱領取）</dd>
+          <dt><kbd>F3</kbd></dt><dd>切換第一人稱／第三人稱視角</dd>
+          <dt><kbd>Alt</kbd></dt><dd>第三人稱時按住並移動滑鼠，環繞角色調整視角</dd>
+          <dt><kbd>E</kbd></dt><dd>互動、開關城門、使用梯子或寶箱、騎馬／下馬；未騎乘時靠近馬匹長按 2 秒讓馬脫困</dd>
+          <dt><kbd>1</kbd> / <kbd>2</kbd> / <kbd>3</kbd></dt><dd>拔出或收起劍／弩／弓（先從領主大廳寶箱領取；騎馬時無法使用弩）</dd>
           <dt><kbd>0</kbd></dt><dd>拿出或收起火把</dd>
-          <dt>滑鼠左鍵</dt><dd>揮劍或射弩</dd>
+          <dt>滑鼠左鍵</dt><dd>揮劍、射弩；按住拉弓、放開射箭</dd>
           <dt>按住滑鼠右鍵</dt><dd>持劍格擋正面近戰攻擊</dd>
           <dt><kbd>M</kbd></dt><dd>開啟或關閉地圖</dd>
+          <dt><kbd>J</kbd></dt><dd>開啟或關閉任務簿；追蹤任務目標</dd>
           <dt><kbd>Esc</kbd></dt><dd>暫停遊戲</dd>
         </dl>
         <div class="settings-actions">
           <button id="controls-close" type="button">關閉</button>
         </div>
+      </dialog>
+
+      <dialog id="quest-board-dialog" class="quest-board-dialog" aria-labelledby="quest-board-title">
+        <header class="quest-board-heading">
+          <div>
+            <span class="quest-board-kicker">領主的使命</span>
+            <h2 id="quest-board-title">任務簿</h2>
+            <p>追蹤任務後，黃色驚嘆號會指引你前往目標位置。</p>
+          </div>
+          <button id="quest-board-close" class="quest-board-close" type="button" aria-label="關閉任務簿">×</button>
+        </header>
+        <div id="quest-board-list" class="quest-board-list" aria-live="polite"></div>
+        <footer class="quest-board-footer">
+          <span><kbd>J</kbd> / <kbd>Esc</kbd> 關閉</span>
+          <span>一次追蹤一項任務；統一領地標示所有外圍城塞</span>
+        </footer>
       </dialog>
 
       <dialog id="settings-dialog" class="settings-dialog" aria-labelledby="settings-title">
@@ -203,7 +204,7 @@
           </div>
           <div id="banner-pattern-grid" class="banner-pattern-grid"></div>
           <div class="banner-picker-footer">
-            <span id="banner-selection-label">目前旗幟：赤地王冠</span>
+            <span id="banner-selection-label">目前旗幟：王冠</span>
             <button id="banner-picker-cancel" class="banner-picker-cancel" type="button">返回遊戲</button>
           </div>
         </div>
@@ -229,5 +230,35 @@
         <span id="loading-count" class="loading-count">準備中</span>
       </div>
     </main>
+    <section id="overlay" class="overlay">
+      <div class="overlay-test-notices">
+        <div class="overlay-test-notice">目前遊戲僅測試階段，不會有好體驗</div>
+        <div class="overlay-support-notice">請多給予支持與鼓勵讓作者有動力繼續更新或製作遊戲<br>目前為測試版1.1</div>
+      </div>
+      <div class="overlay-card">
+        <div class="title-copyright">© 2026 JayLeeBro 個人製作</div>
+        <div class="overlay-kicker"><span class="kicker-line"></span> 中世紀領主 <span class="kicker-line"></span></div>
+        <div class="title-emblems">
+          <div class="title-crest" aria-hidden="true"><span>領</span></div>
+          <img id="title-lord-banner" class="title-lord-banner" alt="領主派系旗幟">
+        </div>
+        <h1 id="overlay-title">領主之誓<br /><span>守護你的封地</span></h1>
+        <p id="overlay-copy">各處狼煙再起，四處皆是險境。<br />巡視領地、守護人民、城塞防守、探索四方，發揮你的領主精神。</p>
+        <div class="overlay-actions">
+          <button id="start-button" class="start-button" type="button">
+            <span id="button-label">開始遊戲</span><span class="button-arrow" aria-hidden="true">◆</span>
+          </button>
+          <button id="unstick-button" class="start-button unstick-button" type="button" hidden>
+            <span>卡住脫離</span><span class="button-arrow" aria-hidden="true">↗</span>
+          </button>
+          <button id="title-screen-button" class="start-button unstick-button title-screen-button" type="button" hidden>
+            <span>返回標題畫面</span><span class="button-arrow" aria-hidden="true">⌂</span>
+          </button>
+        </div>
+        <button id="settings-button" class="settings-button" type="button">設定</button>
+        <button id="controls-button" class="settings-button controls-button" type="button">操作提示</button>
+      </div>
+      <div class="overlay-index"><span>你的領地</span><strong>中央城塞</strong></div>
+    </section>
   </body>
 </html>

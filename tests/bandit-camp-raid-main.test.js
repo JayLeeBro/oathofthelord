@@ -7,6 +7,13 @@ import {
   advanceBanditCampSchedule,
   createBanditCampSchedule,
 } from "../src/entities/bandit-camp-schedule.js";
+import { isWithinVillageRaidArea } from "../src/entities/bandit-village-raid.js";
+import { areAlliedFactions } from "../src/core/faction-relationships.js";
+import {
+  findBanditCastleApproach,
+  isInsideBanditCastleApproach,
+  isOutsideBanditCastleApproaches,
+} from "../src/core/bandit-castle-proximity.js";
 
 const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8")
   .replace(/\r\n/g, "\n");
@@ -21,7 +28,7 @@ const handoffFunction = source.slice(handoffStart, handoffEnd);
 
 function fixture({ wakePending = false, rendered = false } = {}) {
   const npc = {
-    index: 0, generation: 1, alive: true, x: 100, z: 100,
+    index: 0, generation: 1, alive: true, x: 100, z: 100, role: "bandit", faction: "bandit",
     banditCampId: 0, banditCampMode: "camp", targetCastleId: null,
     targetIndex: -1, attackTargetIndex: -1, navPath: [{ x: 99, z: 99 }],
     navPathPending: true, navPathRequestId: 4, renderActive: rendered,
@@ -43,7 +50,13 @@ function fixture({ wakePending = false, rendered = false } = {}) {
     advanceBanditCampSchedule, random: () => rolls.shift() ?? 0,
     getFactionCastles: () => [{ id: "central", x: 0, z: 0, faction: "lord" }],
     villageWorkPoints: [{ x: 5, z: -170 }, { x: -5, z: -190 }],
+    isWithinVillageRaidArea,
     castleOwner: "lord", outlyingCastlesById: new Map(),
+    banditCastleZones: [], findBanditCastleApproach, isInsideBanditCastleApproach,
+    isOutsideBanditCastleApproaches,
+    areAlliedFactions, getNPCFaction: (actor) => actor.faction,
+    isPhysicallyInsideOutlyingCastle: () => false,
+    invalidateNPCPathRequest: () => {}, elapsed: 10,
     findAvailableGateAttackSlot: () => 7,
     getOffscreenCastleTarget: (actor) => ({ x: actor.gateAttackSlot, z: -70 }),
     npcOffscreenWorker: { postMessage: (message) => messages.push(message) },
@@ -53,9 +66,82 @@ function fixture({ wakePending = false, rendered = false } = {}) {
     rainWeather: { invalidateRainOccluders() {} }, disposeBanditCamp() {},
   };
   runInNewContext(`${functions}\nthis.update = updateBanditCampSchedules;
-    this.issue = issueBanditCampOrder; this.apply = applyBanditCampOrder;`, context);
+    this.initializeStartup = initializeNearestBanditCampRaid;
+    this.issue = issueBanditCampOrder; this.apply = applyBanditCampOrder;
+    this.startSiege = startBanditCastleSiege;`, context);
   return { npc, camp, messages, context };
 }
+
+test("initial bandit camps do not immediately raid the village", () => {
+  const { camp, context } = fixture();
+  const nearest = {
+    ...camp, id: 1, x: 10, z: -180,
+    schedule: createBanditCampSchedule(() => 0),
+  };
+  const farther = {
+    ...camp, id: 2, x: 0, z: -210,
+    schedule: createBanditCampSchedule(() => 0),
+  };
+  context.banditCamps.push(nearest, farther);
+  context.initializeStartup();
+  assert.equal(nearest.schedule.startupRaidPending, false);
+  assert.equal(camp.schedule.startupRaidPending, false);
+  assert.equal(farther.schedule.startupRaidPending, false);
+});
+
+test("one bandit near an outer castle orders its whole camp to attack and return after capture", () => {
+  const { npc, camp, messages, context } = fixture({ rendered: true });
+  const zone = { id: "outer", x: 300, z: 0, wallHalfExtent: 30,
+    rotationCosine: 1, rotationSine: 0, faction: "lord" };
+  const teammate = { ...npc, index: 1, x: 100, z: 100, navPath: [], renderActive: false };
+  npc.x = 225;
+  npc.z = 0;
+  camp.schedule.phase = "raid";
+  camp.schedule.target = { kind: "village", id: "village", x: 0, z: -180 };
+  context.banditCastleZones.push(zone);
+  context.outlyingCastlesById.set(zone.id, zone);
+  context.npcCrowd.push(teammate);
+  camp.members.push({ index: 1, generation: 1, slot: 1, raiding: false });
+  context.update(0.5);
+  assert.equal(camp.siegeTargetCastleId, "outer");
+  assert.equal(camp.schedule.target, null);
+  assert.equal(npc.targetCastleId, "outer");
+  assert.equal(teammate.targetCastleId, "outer");
+  assert.equal(npc.banditCampMode, "castle-raid");
+  assert.equal(teammate.banditCampMode, "castle-raid");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].order.castleTarget.z, -70);
+  context.update(1);
+  assert.equal(messages.length, 1);
+  zone.faction = "nomad-bandit";
+  context.update(0.5);
+  assert.equal(camp.siegeTargetCastleId, null);
+  assert.equal(npc.banditCampMode, "return");
+  assert.equal(teammate.banditCampMode, "return");
+  assert.equal(teammate.targetCastleId, null);
+});
+
+test("offscreen village raiders near the central castle switch their camp to siege", () => {
+  const { npc, camp, messages, context } = fixture();
+  const central = {
+    id: "central", x: 0, z: 0, wallHalfExtent: 30,
+    rotationCosine: 1, rotationSine: 0, faction: "lord",
+  };
+  context.banditCastleZones.push(central);
+  npc.x = 0;
+  npc.z = 0;
+  npc.banditCampMode = "village-raid";
+  camp.schedule.phase = "raid";
+  camp.members[0].raiding = true;
+
+  context.update(0.5);
+
+  assert.equal(camp.siegeTargetCastleId, "central");
+  assert.equal(npc.targetCastleId, "central");
+  assert.equal(npc.banditCampMode, "castle-raid");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].order.castleTarget.z, -70);
+});
 
 test("village raid starts, reaches the village, and returns to camp", () => {
   const { npc, camp, messages, context } = fixture();
@@ -92,6 +178,45 @@ test("village raid starts, reaches the village, and returns to camp", () => {
   assert.equal(npc.banditCampMode, "camp");
   assert.equal(camp.members[0].raiding, false);
   assert.equal(messages[2].order.campOrderRevision, 3);
+});
+
+test("camp bandits entering the village area immediately raid as a group", () => {
+  const { npc, camp, messages, context } = fixture();
+  npc.x = 5;
+  npc.z = -170;
+  context.update(0.5);
+  assert.equal(camp.schedule.phase, "raid");
+  assert.equal(npc.banditCampMode, "village-raid");
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].order.goalZ, -180);
+});
+
+test("a village raid order only affects the camp that entered the village area", () => {
+  const { npc, camp, messages, context } = fixture();
+  const otherNpc = {
+    ...npc, index: 1, banditCampId: 1, x: 100, z: 100,
+  };
+  const otherCamp = {
+    ...camp,
+    id: 1,
+    x: 100,
+    z: 100,
+    schedule: createBanditCampSchedule(() => 0),
+    members: [{ index: 1, generation: 1, slot: 0, raiding: false }],
+  };
+  otherCamp.schedule.desiredMembers = 1;
+  npc.x = 5;
+  npc.z = -170;
+  context.npcCrowd.push(otherNpc);
+  context.banditCamps.push(otherCamp);
+
+  context.update(0.5);
+
+  assert.equal(camp.schedule.phase, "raid");
+  assert.equal(npc.banditCampMode, "village-raid");
+  assert.equal(otherCamp.schedule.phase, "camp");
+  assert.equal(otherNpc.banditCampMode, "camp");
+  assert.equal(messages.length, 1);
 });
 
 test("legacy castle raids are cancelled and camp members are ordered home", () => {

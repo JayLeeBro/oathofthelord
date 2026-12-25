@@ -2,8 +2,13 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
+import * as THREE from "three";
 import { world } from "../src/config/game-config.js";
 import { createSettlementPlacement } from "../src/world/settlements/placement.js";
+import { createCastleVillagePackage } from "../src/world/settlements/package.js";
+import { createVillage } from "../src/world/village.js";
+import { createSceneObjectRegistry } from "../src/core/scene-object-registry.js";
+import { createStaticObstacles, sendStaticObstacles } from "../src/core/static-obstacles.js";
 
 test("settlement placement translates and rotates local coordinates", () => {
   const placement = createSettlementPlacement({
@@ -36,6 +41,142 @@ test("settlement placement can round-trip runtime world coordinates", () => {
   assert.ok(Math.abs(restored.x - local.x) < 1e-10);
   assert.ok(Math.abs(restored.z - local.z) < 1e-10);
   assert.ok(Math.abs(restored.rotationY - local.rotationY) < 1e-10);
+});
+
+test("castle-village package exposes village work sites", () => {
+  const workSites = {
+    farm: [{ x: 1, z: 2 }],
+    well: { x: 3, z: 4 },
+    sackPickup: { x: 5, z: 6 },
+    sackDelivery: { x: 7, z: 8 },
+  };
+  const result = createCastleVillagePackage({
+    id: "test-settlement",
+    scene: new THREE.Scene(),
+    createVillage: () => ({ workPoints: [], workSites }),
+  });
+  assert.equal(result.workSites, workSites);
+});
+
+test("all cottage walls reach worker navigation while doorways remain passable", () => {
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    createElement() {
+      return { getContext: () => ({ fillRect() {} }) };
+    },
+  };
+  try {
+    const scene = new THREE.Scene();
+    const collisionBoxes = [];
+    const registry = createSceneObjectRegistry({ scene, collisionBoxes });
+    const village = createVillage({
+      scene,
+      getTerrainHeight: () => 0,
+      registerSceneObject: registry.registerSceneObject,
+    });
+    const obstacles = createStaticObstacles();
+    sendStaticObstacles({
+      postMessage(message) { obstacles.load(message.bounds); },
+    }, collisionBoxes);
+    const overlaps = (x, z, radius, box) => {
+      const dx = x - Math.max(box.minX, Math.min(x, box.maxX));
+      const dz = z - Math.max(box.minZ, Math.min(z, box.maxZ));
+      return dx * dx + dz * dz < radius * radius;
+    };
+    for (const house of village.workPoints) {
+      const blocked = (localX, localZ) => {
+        const x = house.x + (
+          Math.cos(house.rotationY) * localX + Math.sin(house.rotationY) * localZ
+        ) * house.scale;
+        const z = house.z + (
+          -Math.sin(house.rotationY) * localX + Math.cos(house.rotationY) * localZ
+        ) * house.scale;
+        return obstacles.blocked(x, z, 0.6, overlaps, 0, 1.9);
+      };
+      for (const [x, z] of [[-3.56, 0], [3.56, 0], [0, -3.01], [-2, 3.01], [2, 3.01]]) {
+        assert.ok(blocked(x, z), `${house.id} wall is not blocked`);
+      }
+      for (let z = 0; z <= 4; z += 0.2) {
+        assert.equal(blocked(0, z), false, `${house.id} doorway is blocked`);
+      }
+    }
+    village.dispose();
+  } finally {
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
+});
+
+test("village hand carts have spoked wheels and ground-resting tilted handles", () => {
+  const previousDocument = globalThis.document;
+  globalThis.document = {
+    createElement() {
+      return { getContext: () => ({ fillRect() {} }) };
+    },
+  };
+  let village;
+  try {
+    const scene = new THREE.Scene();
+    const collisionBoxes = [];
+    const registry = createSceneObjectRegistry({ scene, collisionBoxes });
+    village = createVillage({
+      scene,
+      getTerrainHeight: () => 0,
+      registerSceneObject: registry.registerSceneObject,
+    });
+    const cartRegistration = village.registrations.find(
+      (registration) => registration.id === "village-prop-east-cart",
+    );
+    const cart = cartRegistration.object;
+    const pivot = cart.getObjectByName("handcart-tilt-pivot");
+    const hubs = cart.getObjectByName("handcart-wheel-hubs");
+    const spokes = cart.getObjectByName("handcart-wheel-spokes");
+    const axle = cart.getObjectByName("handcart-axle");
+    const bed = cart.getObjectByName("handcart-bed");
+    const handles = [];
+    cart.traverse((part) => {
+      if (part.name === "handcart-handle") handles.push(part);
+    });
+
+    assert.ok(pivot.rotation.x > 0.25);
+    assert.ok(cartRegistration.collisionBoxes.length >= 24);
+    assert.ok(cartRegistration.collisionBoxes.every((box) =>
+      box.minX !== cartRegistration.bounds.min.x ||
+      box.maxX !== cartRegistration.bounds.max.x ||
+      box.minY !== cartRegistration.bounds.min.y ||
+      box.maxY !== cartRegistration.bounds.max.y ||
+      box.minZ !== cartRegistration.bounds.min.z ||
+      box.maxZ !== cartRegistration.bounds.max.z,
+    ));
+    assert.equal(hubs.count, 2);
+    assert.equal(spokes.count, 16);
+    assert.ok(axle);
+    const hubMatrix = new THREE.Matrix4();
+    for (let index = 0; index < hubs.count; index += 1) {
+      hubs.getMatrixAt(index, hubMatrix);
+      assert.ok(Math.abs(Math.abs(hubMatrix.elements[12]) - 0.95) < 1e-6);
+      assert.ok(Math.abs(hubMatrix.elements[13] - 0.65) < 1e-6);
+    }
+    const spokeMatrix = new THREE.Matrix4();
+    for (let index = 0; index < spokes.count; index += 1) {
+      spokes.getMatrixAt(index, spokeMatrix);
+      const spokeRadius = Math.hypot(
+        spokeMatrix.elements[13] - 0.65,
+        spokeMatrix.elements[14] - 0.32,
+      );
+      assert.ok(Math.abs(spokeRadius - 0.29) < 1e-6);
+    }
+    assert.equal(bed.parent.parent, pivot);
+    assert.equal(handles.length, 2);
+    for (const handle of handles) {
+      const bounds = new THREE.Box3().setFromObject(handle);
+      assert.ok(Math.abs(bounds.min.y) < 0.02);
+    }
+  } finally {
+    village?.dispose();
+    if (previousDocument === undefined) delete globalThis.document;
+    else globalThis.document = previousDocument;
+  }
 });
 
 test("village cottages stand beyond the hill slope without overlapping each other or the road", () => {

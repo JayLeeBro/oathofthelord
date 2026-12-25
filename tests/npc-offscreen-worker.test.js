@@ -5,39 +5,86 @@ import { runInNewContext } from "node:vm";
 import { constrainOutlyingCastleWallPoint, isOutlyingGarrisonTarget } from "../src/entities/outlying-castle-garrison.js";
 import { getOutlyingRockThrowPosition } from "../src/entities/castle-rock-defense.js";
 import { roadCost, roadWaypoint } from "../src/core/roads.js";
+import { findCentralWallRecoveryPoint, isCentralWallNavigationPosition } from "../src/core/central-wall-navigation.js";
+import { holdNomadOccupationPatrol, isNomadOccupationGroundPatrol, startNomadOccupationPatrolPause } from "../src/entities/nomad-occupation-patrol.js";
 import { createStaticObstacles, sendStaticObstacles } from "../src/core/static-obstacles.js";
+import { createCentralTowerNavigationCollisionBoxes } from "../src/core/central-tower-navigation.js";
 import { StableMinHeap } from "../src/core/stable-min-heap.js";
 import { getCentralGateApproachWaypoint, getCentralGateLeafWidth, hasCrossedCentralGate } from "../src/core/central-gate-approach.js";
 import { runtimeTuning } from "../src/config/runtime-tuning.js";
+import { world } from "../src/config/game-config.js";
+import { chooseCitizenEscapePoint, isCitizenBanditThreat, isCentralRefugeEnemy } from "../src/entities/citizen-refuge.js";
+import { areAlliedFactions } from "../src/core/faction-relationships.js";
+import {
+  findBanditCastleApproach,
+  writeBanditCastleApproachGoal,
+} from "../src/core/bandit-castle-proximity.js";
+import { createOffscreenNomadMountSimulation } from "../src/workers/nomad-mount-offscreen.js";
+import { getNomadAttackAimHeight, getNomadRiderHeightOffset, isNomadProjectileSnapshotCurrent, shouldAttackNomadMount } from "../src/entities/nomad-rider-height.js";
+import { updateNomadArcherOrbit } from "../src/entities/npc-nomad-archer-orbit.js";
 import { lineHitsCentralTowers } from "../src/core/central-tower-line-of-sight.js";
 import { hitsPatrolBuilding } from "../src/core/patrol-building-bounds.js";
 import {
   NPC_STUCK_FAILSAFE_RADII,
   NPC_STUCK_MIN_MOVEMENT_DISTANCE,
   NPC_STUCK_RECOVERY_RADII,
+  isSegmentBlockedByLargeObstacle,
   startNPCStuckDetour,
   updateNPCStuckDetour,
   updateNPCStuckFailsafe,
 } from "../src/core/npc-stuck-detour.js";
-import { findRangedFiringPosition, isRangedSoldier, isRangedTargetSuppressed, updateRangedBlockedTimer } from "../src/entities/npc-ranged-recovery.js";
+import { findRangedFiringPosition, isNomadRetreatPosition, isRangedSoldier, isRangedTargetSuppressed, prepareNomadArcherFiringPosition, prepareNomadArcherRetreat, updateRangedBlockedTimer } from "../src/entities/npc-ranged-recovery.js";
 import { shouldStartCentralSiegeAfterCombat } from "../src/entities/npc-central-post-combat.js";
 import { canAttackPlayer, canTargetPlayer, PLAYER_COMBATANT_INDEX } from "../src/entities/player-combat-target.js";
 import { bowArrowSpeed, calculateProjectileVelocity, crossbowBoltSpeed, projectileGravity, projectileMaxAge } from "../src/core/ballistics.js";
-import { getNPCMeleeAttackRange } from "../src/entities/npc-melee-range.js";
-import { closerCombatTarget } from "../src/entities/npc-combat-targeting.js";
+import {
+  getNPCMeleeAttackRange,
+  NPC_RANGED_MELEE_SWITCH_DISTANCE,
+  shouldSwitchRangedNPCToMelee,
+} from "../src/entities/npc-melee-range.js";
+import {
+  canMoveWhileMeleeAttacking,
+  closerCombatTarget,
+} from "../src/entities/npc-combat-targeting.js";
 import { updateNPCTorch } from "../src/entities/npc-torch.js";
-import { canQueueNPCThought, updateBanditCampThoughtTimers, updateExpeditionThoughtTimers } from "../src/entities/npc-thought.js";
+import {
+  canQueueNPCThought,
+  queueNPCThought,
+  updateBanditCampThoughtTimers,
+  updateExpeditionThoughtTimers,
+} from "../src/entities/npc-thought.js";
 import { clearRetiredNPCTargets } from "../src/entities/npc-corpse-lifecycle.js";
 import { isCitizenEnteringVillageHouse } from "../src/entities/citizen-village-commute.js";
 import { updateBanditCampRoutine } from "../src/entities/bandit-camp-routine.js";
-import { updateBanditVillageRaidGoal } from "../src/entities/bandit-village-raid.js";
+import {
+  hasLivingVillageCivilian,
+  isBanditVillageHuntTarget,
+  isWithinVillageRaidArea,
+  VILLAGE_RAID_RADIUS,
+  updateBanditVillageRaidGoal,
+} from "../src/entities/bandit-village-raid.js";
 import { isBanditCitizenTarget } from "../src/entities/bandit-citizen-target.js";
-import { canRecruitFromOfficer, getRecruitmentOfficerDuty } from "../src/entities/recruitment-officer.js";
+import { canRecruitFromOfficer, getRecruitmentOfficerDuty, isRecruitmentOfficerSeated } from "../src/entities/recruitment-officer.js";
 import { PLAYER_RECRUIT_FOLLOW_RANGE } from "../src/entities/player-recruitment.js";
 import { isPlayerRecruitSiegeActive } from "../src/entities/player-recruit-siege.js";
 import { BANDIT_CAMP_SEATS } from "../src/core/bandit-camp-layout.js";
-import { chooseCivilianFleeMultiplier, getNPCMovementState, getNPCSpeedMultiplier } from "../src/core/npc-movement-speed.js";
+import { chooseCivilianFleeMultiplier, getNPCMovementState, getNPCSpeedMultiplier, getNPCTravelSpeed } from "../src/core/npc-movement-speed.js";
+import { getHorseRidingSpeed, PLAYER_RUN_SPEED } from "../src/core/horse-movement-speed.js";
 import { beginNPCGuard, canNPCGuard, tryNPCGuard, NPC_GUARD_DURATION } from "../src/entities/combat-guard.js";
+import {
+  applyNomadMountWorldState,
+  createNomadMountState,
+  damageNomadMount,
+  releaseNomadMount,
+  updateNomadMountCorpse,
+} from "../src/entities/nomad-mount.js";
+import {
+  CITIZEN_SACK_PICKUP_ARRIVAL_DISTANCE,
+  CITIZEN_VILLAGE_WORK_DURATION,
+  createCitizenVillageWorkPlan,
+  getCitizenVillageWorkThought,
+  turnTowardCitizenVillageWork,
+} from "../src/entities/citizen-village-work.js";
 
 const rawSource = readFileSync(
   new URL("../src/workers/npc-offscreen-worker.js", import.meta.url),
@@ -45,37 +92,67 @@ const rawSource = readFileSync(
 );
 const source = rawSource.replace(/^import[\s\S]*?;\r?\n/gm, "");
 
-function createWorkerHarness(randomValue, Heap = StableMinHeap) {
+function createWorkerHarness(randomValue, Heap = StableMinHeap, clockStep = 0) {
   const listeners = new Map();
   const messages = [];
   const timers = [];
+  const scheduled = [];
   let lastTransfers = [];
   let now = 0;
   const context = {
     createStaticObstacles,
+    isCentralWallNavigationPosition,
+    findCentralWallRecoveryPoint,
+    holdNomadOccupationPatrol,
+    isNomadOccupationGroundPatrol,
+    startNomadOccupationPatrolPause,
     StableMinHeap: Heap,
     getCentralGateApproachWaypoint,
     getCentralGateLeafWidth,
     hasCrossedCentralGate,
     runtimeTuning,
+    world,
+    chooseCitizenEscapePoint,
+    isCitizenBanditThreat,
+    isCentralRefugeEnemy,
+    areAlliedFactions,
+    findBanditCastleApproach,
+    writeBanditCastleApproachGoal,
+    createOffscreenNomadMountSimulation,
+    getNomadAttackAimHeight,
+    getNomadRiderHeightOffset,
+    shouldAttackNomadMount,
+    updateNomadArcherOrbit,
     chooseCivilianFleeMultiplier,
     getNPCMovementState,
     getNPCSpeedMultiplier,
+    getNPCTravelSpeed,
     canNPCGuard,
     beginNPCGuard,
     tryNPCGuard,
     NPC_GUARD_DURATION,
+    applyNomadMountWorldState,
+    updateNomadMountCorpse,
+    CITIZEN_SACK_PICKUP_ARRIVAL_DISTANCE,
+    CITIZEN_VILLAGE_WORK_DURATION,
+    createCitizenVillageWorkPlan,
+    getCitizenVillageWorkThought,
+    turnTowardCitizenVillageWork,
     lineHitsCentralTowers,
     hitsPatrolBuilding,
     NPC_STUCK_FAILSAFE_RADII,
     NPC_STUCK_MIN_MOVEMENT_DISTANCE,
     NPC_STUCK_RECOVERY_RADII,
+    isSegmentBlockedByLargeObstacle,
     startNPCStuckDetour,
     updateNPCStuckDetour,
     updateNPCStuckFailsafe,
     findRangedFiringPosition,
+    isNomadRetreatPosition,
     isRangedSoldier,
     isRangedTargetSuppressed,
+    prepareNomadArcherRetreat,
+    prepareNomadArcherFiringPosition,
     updateRangedBlockedTimer,
     shouldStartCentralSiegeAfterCombat,
     bowArrowSpeed,
@@ -84,16 +161,25 @@ function createWorkerHarness(randomValue, Heap = StableMinHeap) {
     projectileGravity,
     projectileMaxAge,
     getNPCMeleeAttackRange,
+    NPC_RANGED_MELEE_SWITCH_DISTANCE,
+    shouldSwitchRangedNPCToMelee,
+    canMoveWhileMeleeAttacking,
     closerCombatTarget,
     updateNPCTorch,
+    queueNPCThought,
     updateBanditCampThoughtTimers,
     updateExpeditionThoughtTimers,
     clearRetiredNPCTargets,
     isCitizenEnteringVillageHouse,
     updateBanditCampRoutine,
+    hasLivingVillageCivilian,
+    isBanditVillageHuntTarget,
+    isWithinVillageRaidArea,
+    VILLAGE_RAID_RADIUS,
     updateBanditVillageRaidGoal,
     isBanditCitizenTarget,
     getRecruitmentOfficerDuty,
+    isRecruitmentOfficerSeated,
     PLAYER_RECRUIT_FOLLOW_RANGE,
     isPlayerRecruitSiegeActive,
     canAttackPlayer,
@@ -116,7 +202,10 @@ function createWorkerHarness(randomValue, Heap = StableMinHeap) {
     String,
     ArrayBuffer,
     Float64Array,
-    performance: { now: () => now },
+    performance: { now: () => {
+      now += clockStep;
+      return now;
+    } },
     self: {
       addEventListener(type, listener) {
         listeners.set(type, listener);
@@ -129,6 +218,10 @@ function createWorkerHarness(randomValue, Heap = StableMinHeap) {
     setInterval(callback) {
       timers.push(callback);
       return timers.length;
+    },
+    setTimeout(callback) {
+      scheduled.push(callback);
+      return scheduled.length;
     },
   };
   runInNewContext(source, context);
@@ -155,6 +248,8 @@ function createWorkerHarness(randomValue, Heap = StableMinHeap) {
         "self.findPath = findPath; " +
         "self.ensurePath = ensurePath; " +
         "self.getPathFindCalls = () => pathFindCallsThisTick; " +
+        "self.getPendingPaths = () => pendingOffscreenPaths.size; " +
+        "self.getMaximumPathSlice = () => offscreenWorkerDebug.maximumPathSliceMs; " +
       "self.constrainWallCombatGoal = constrainWallCombatGoal; " +
       "self.clampWallPositionForOffscreenNPC = clampWallPositionForOffscreenNPC",
     context,
@@ -162,6 +257,9 @@ function createWorkerHarness(randomValue, Heap = StableMinHeap) {
   return {
     dispatch(data) {
       listeners.get("message")({ data });
+    },
+    getLastTransfers() {
+      return lastTransfers;
     },
     tick() {
       now += 500;
@@ -208,6 +306,17 @@ function createWorkerHarness(randomValue, Heap = StableMinHeap) {
     },
     pathFindCalls() {
       return context.self.getPathFindCalls();
+    },
+    runScheduled() {
+      const callback = scheduled.shift();
+      if (callback) callback();
+      return Boolean(callback);
+    },
+    pendingPaths() {
+      return context.self.getPendingPaths();
+    },
+    maximumPathSlice() {
+      return context.self.getMaximumPathSlice();
     },
     constrainWallCombatGoal(simulation, target) {
       context.self.constrainWallCombatGoal(simulation, target);
@@ -264,6 +373,296 @@ function createSimulation(overrides = {}) {
     ...overrides,
   };
 }
+
+test("central nomad worker pauses only after arrival then chooses a new ground point", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", occupationGarrison: true,
+    isCentralDefender: true, wallSide: -1,
+    goalX: 0, goalZ: 0, route: [{ x: 0, z: 0 }, { x: 10, z: 0 }], loopRoute: true,
+    patrolCooldownTimer: 8,
+  }));
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  const pause = state.pauseRemaining;
+  assert.ok(pause >= 5 && pause <= 15);
+  assert.equal(state.garrisonTargetPause, pause);
+  assert.equal(state.route.length, 0);
+  assert.equal(state.x, 0);
+  for (let tick = 0; tick < Math.ceil(pause / 0.5) - 1; tick += 1) {
+    worker.tick();
+    assert.equal(state.x, 0);
+    assert.equal(state.moving, false);
+  }
+  worker.tick();
+  assert.equal(state.pauseRemaining, 0);
+  assert.equal(state.garrisonTargetPause, 0);
+  assert.ok(Math.hypot(state.goalX, state.goalZ) > 0.5);
+  assert.equal(state.route.length, 0);
+});
+
+test("central nomads select independent goals instead of following old invasion or patrol routes", () => {
+  const worker = createWorkerHarness(0);
+  for (const index of [1, 2]) {
+    worker.dispatch(createSimulation({
+      index, role: "bandit", faction: "nomad-bandit", occupationGarrison: true,
+      isCentralDefender: true, wallSide: -1, aiState: "solo-patrol",
+      goalX: 0, goalZ: 0, patrolCooldownTimer: 0,
+      route: [{ x: 20, z: 0 }], loopRoute: true,
+      nomadInvasionBatchId: 7, nomadInvasionMode: "travel",
+      nomadInvasionGoalX: 20, nomadInvasionGoalZ: 0,
+    }));
+  }
+  worker.tick();
+  const first = worker.getSimulationState(1);
+  const second = worker.getSimulationState(2);
+  assert.equal(first.route.length, 0);
+  assert.equal(second.route.length, 0);
+  assert.notDeepEqual([first.goalX, first.goalZ], [second.goalX, second.goalZ]);
+  assert.notDeepEqual([first.goalX, first.goalZ], [20, 0]);
+  assert.equal(first.pauseRemaining, 0);
+  assert.equal(second.pauseRemaining, 0);
+});
+
+test("central nomad worker does not pause when a patrol target cannot be reached", () => {
+  const worker = createWorkerHarness(0);
+  const navigation = createSimulation().navigation;
+  navigation.maxNodes = 1;
+  navigation.boxes = [{ minX: 2, maxX: 3, minZ: -100, maxZ: 100 }];
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", occupationGarrison: true,
+    isCentralDefender: true, wallSide: -1, aiState: "solo-patrol",
+    goalX: 10, goalZ: 0, patrolCooldownTimer: 8, route: [], navigation,
+  }));
+  worker.setSimulationState(1, { path: [], pathGoalKey: "" });
+  for (let tick = 0; tick < 4; tick += 1) {
+    worker.tick();
+    while (worker.runScheduled()) {}
+    assert.equal(worker.getSimulationState(1).pauseRemaining, 0);
+  }
+});
+
+test("nomad occupation worker pauses inside an outlying castle without leaving its ground route", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", occupationGarrison: true,
+    homeCastleId: "outer", garrisonLevel: "ground",
+    goalX: 0, goalZ: 0, route: [{ x: 0, z: 0 }, { x: 10, z: 0 }], loopRoute: true,
+    navigation: {
+      ...createSimulation().navigation,
+      garrisonInterior: {
+        x: 0, z: 0, halfExtent: 25, groundY: 0,
+        rotationCosine: 1, rotationSine: 0,
+      },
+    },
+  }));
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.ok(state.pauseRemaining >= 5 && state.pauseRemaining <= 15);
+  assert.equal(state.garrisonRouteIndex, 1);
+  worker.tick();
+  assert.equal(state.x, 0);
+  assert.equal(state.z, 0);
+  assert.equal(state.moving, false);
+});
+
+test("nomad occupation worker handoff preserves the remaining ground pause", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", occupationGarrison: true,
+    isCentralDefender: true, wallSide: -1,
+    route: [{ x: 0, z: 0 }, { x: 10, z: 0 }], routeIndex: 1, loopRoute: true,
+    state: {
+      faction: "nomad-bandit", occupationGarrison: true,
+      isCentralDefender: true, wallSide: -1,
+      pauseRemaining: 4, garrisonTargetPause: 4, stationaryAtGoal: true,
+    },
+  }));
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).x, 0);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.publish().messages.find(message => message.type === "wake-snapshot");
+  assert.equal(wake.state.pauseRemaining, 3.5);
+  assert.equal(wake.state.garrisonTargetPause, 3.5);
+  assert.equal(wake.state.garrisonRouteIndex, 1);
+});
+
+test("offscreen detached nomad mount keeps moving after its rider is retired", () => {
+  const worker = createWorkerHarness(0);
+  const rider = createSimulation({ generation: 4 });
+  worker.dispatch(rider);
+  const state = createNomadMountState();
+  releaseNomadMount(state);
+  worker.dispatch({
+    type: "nomad-mount-sleep",
+    index: 1073741824,
+    generation: 4,
+    handoffId: 1,
+    x: 0,
+    z: 0,
+    groundY: 0,
+    heading: 0,
+    goalX: 40,
+    goalZ: 0,
+    navigation: rider.navigation,
+    state,
+  });
+  worker.dispatch({ type: "retire-npc", index: 1, generation: 4, retirementId: 7 });
+  const messages = worker.tick();
+  assert.ok(messages.some((message) => message.type === "retire-npc-ack"));
+  const mount = messages.find((message) => message.type === "nomad-mount-updates").updates[0];
+  assert.equal(mount.x, getHorseRidingSpeed(PLAYER_RUN_SPEED, false) * 0.5);
+  assert.equal(mount.state.phase, "fleeing");
+  worker.dispatch({
+    type: "nomad-mount-wake",
+    index: 1073741824,
+    generation: 4,
+    handoffId: 1,
+  });
+  const wake = worker.tick().find((message) => message.type === "nomad-mount-wake-snapshot");
+  assert.equal(wake.state.x, mount.x);
+  assert.equal(wake.state.handoffId, 1);
+});
+
+test("offscreen villagers start, perform, and continue village work", () => {
+  const worker = createWorkerHarness(0);
+  const sites = {
+    farm: [{ x: 0, z: 0, faceX: -1, faceZ: 0 }],
+    well: { x: 0, z: 0, faceX: -1, faceZ: 0 },
+    sackPickup: { x: 0, z: 0, faceX: 1, faceZ: 0 },
+    sackDelivery: { x: 0, z: 0, faceX: 1, faceZ: 0 },
+  };
+  worker.dispatch(createSimulation({
+    role: "civilian",
+    profession: "citizen",
+    aiState: "village-wander",
+    taskPhase: "act",
+    villageWanderRemaining: 45,
+    villageWorkCycle: 2,
+    villageReturn: {
+      workSites: sites,
+      castleReturn: { x: 0, z: 0 },
+    },
+  }));
+
+  worker.tick();
+  worker.tick();
+  let state = worker.getSimulationState(1);
+  assert.equal(state.aiState, "village-work");
+  assert.equal(state.villageWorkType, "farm");
+  assert.equal(state.taskPhase, "act");
+  assert.equal(state.taskTimer, CITIZEN_VILLAGE_WORK_DURATION.farm);
+  assert.equal(state.villageWorkCycle, 3);
+  assert.ok(Math.abs(state.heading - Math.PI / 2) < 1e-10);
+
+  worker.tick();
+  state = worker.getSimulationState(1);
+  assert.equal(state.taskTimer, CITIZEN_VILLAGE_WORK_DURATION.farm - 0.5);
+
+  worker.setSimulationState(1, { taskTimer: 0 });
+  worker.tick();
+  state = worker.getSimulationState(1);
+  assert.equal(state.aiState, "village-wander");
+  assert.equal(state.villageWorkType, null);
+  assert.equal(state.taskPhase, "rest");
+  worker.tick();
+  assert.ok(Math.abs(worker.getSimulationState(1).taskTimer - 2.3) < 1e-5);
+});
+
+test("offscreen villagers retain their house-exit goal until reaching the doorway", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    role: "civilian",
+    profession: "citizen",
+    aiState: "village-wander",
+    taskPhase: "exit-house",
+    goalX: 4,
+    goalZ: 0,
+    route: [],
+    speed: 1,
+    taskTimer: 4,
+    villageWanderRemaining: 45,
+    villageReturn: {
+      entry: { x: 4, z: 0 },
+      workSites: { farm: [{ x: 10, z: 0 }], well: {}, sackPickup: {}, sackDelivery: {} },
+    },
+  }));
+  worker.tick();
+  let state = worker.getSimulationState(1);
+  assert.equal(state.taskPhase, "exit-house");
+  assert.equal(state.goalX, 4);
+  for (let index = 0; index < 15 && state.taskPhase === "exit-house"; index += 1) {
+    worker.tick();
+    state = worker.getSimulationState(1);
+  }
+  assert.equal(state.taskPhase, "rest");
+  assert.ok(Math.hypot(state.x - 4, state.z) <= 0.3);
+});
+
+test("offscreen sack pickup does not start before the villager is close enough", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    role: "civilian",
+    profession: "citizen",
+    aiState: "village-work",
+    taskPhase: "travel",
+    villageWorkType: "sack",
+    villageWorkPhase: "pickup",
+    villageWorkHeading: 0,
+    villageWanderRemaining: 45,
+    villageReturn: { workSites: {} },
+    x: 0.4,
+    z: 0,
+    goalX: 1,
+    goalZ: 0,
+    speed: 0,
+    route: [],
+  }));
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).taskPhase, "travel");
+  worker.setSimulationState(1, { x: 0.7 });
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).taskPhase, "act");
+});
+
+test("offscreen sack work carries the load to its delivery point", () => {
+  const worker = createWorkerHarness(0);
+  const sites = {
+    farm: [{ x: 20, z: 20 }],
+    well: { x: 21, z: 21 },
+    sackPickup: { x: 0, z: 0, faceX: 2, faceZ: 0 },
+    sackDelivery: { x: 2, z: 0, faceX: 4, faceZ: 0 },
+  };
+  worker.dispatch(createSimulation({
+    role: "civilian",
+    profession: "citizen",
+    aiState: "village-wander",
+    taskPhase: "act",
+    villageWanderRemaining: 45,
+    villageWorkCycle: 1,
+    villageReturn: {
+      workSites: sites,
+      castleReturn: { x: 0, z: 0 },
+    },
+  }));
+
+  worker.tick();
+  worker.tick();
+  let state = worker.getSimulationState(1);
+  assert.equal(state.villageWorkType, "sack");
+  assert.equal(state.villageWorkPhase, "pickup");
+  assert.equal(state.taskPhase, "act");
+  assert.ok(Math.abs(state.heading + Math.PI / 2) < 1e-10);
+
+  worker.setSimulationState(1, { taskTimer: 0 });
+  worker.tick();
+  state = worker.getSimulationState(1);
+  assert.equal(state.villageWorkPhase, "deliver");
+  assert.equal(state.taskPhase, "travel");
+  assert.equal(state.goalX, sites.sackDelivery.x);
+  assert.equal(state.goalZ, sites.sackDelivery.z);
+  assert.ok(Math.abs(state.villageWorkHeading + Math.PI / 2) < 1e-10);
+});
 
 test("offscreen guards resolve on the worker tick and survive waking", () => {
   const worker = createWorkerHarness();
@@ -330,6 +729,180 @@ test("offscreen arrow guards require a shield and a visible shooter", () => {
   }
 });
 
+test("offscreen torch-bearing shield swords parry melee but cannot shield-block arrows", () => {
+  for (const [ranged, expected] of [[false, true], [true, false]]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      weaponType: 0,
+      carriesShield: true,
+      torchDrawTimer: 0.42,
+    }));
+    worker.dispatch({
+      type: "guard-attempt",
+      requestId: 13,
+      index: 1,
+      generation: 0,
+      sourceX: 0,
+      sourceZ: -2,
+      ranged,
+      preparedGuard: true,
+    });
+    worker.dispatch({ type: "pause", paused: true });
+    const result = worker.publish().messages.find((message) => message.type === "guard-result");
+    assert.equal(result.blocked, expected);
+  }
+});
+
+test("offscreen nomad spearmen block arrows only with a shield", () => {
+  for (const [carriesShield, expected] of [[true, true], [false, false]]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      role: "bandit", faction: "nomad-bandit", weaponType: 1, carriesShield,
+    }));
+    worker.dispatch({
+      type: "guard-attempt", requestId: 11, index: 1, generation: 0,
+      sourceX: 0, sourceZ: -2, ranged: true, preparedGuard: true,
+    });
+    worker.dispatch({ type: "pause", paused: true });
+    const result = worker.publish().messages.find((message) => message.type === "guard-result");
+    assert.equal(result.blocked, expected);
+  }
+});
+
+test("offscreen shielded nomad spear guards retain shield and guard state when waking", () => {
+  for (const ranged of [false, true]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      role: "bandit", faction: "nomad-bandit", weaponType: 1, carriesShield: true,
+      state: { nomadBandit: true },
+    }));
+    worker.dispatch({
+      type: "guard-attempt", requestId: 12, index: 1, generation: 0,
+      sourceX: 0, sourceZ: -2, ranged, preparedGuard: true,
+    });
+    worker.dispatch({ type: "wake", index: 1, generation: 0 });
+    const messages = worker.publish().messages;
+    assert.equal(messages.find((message) => message.type === "guard-result").blocked, true);
+    const wake = messages.find((message) => message.type === "wake-snapshot");
+    assert.equal(wake.state.carriesShield, true);
+    assert.equal(wake.state.nomadBandit, true);
+    assert.equal(wake.state.weaponType, 1);
+    assert.ok(Math.abs(wake.state.guardTimer - NPC_GUARD_DURATION) < 1e-6);
+  }
+});
+
+test("offscreen mounted nomads travel at lord horse speed and return to foot speed on dismount", () => {
+  const worker = createWorkerHarness(0);
+  const mount = createNomadMountState();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", speed: 1.3,
+    goalX: 40, route: [{ x: 40, z: 0 }],
+    state: { mount: structuredClone(mount), nomadBandit: true },
+  }));
+  worker.tick();
+  const mounted = worker.getSimulationState(1);
+  assert.ok(Math.abs(mounted.x - PLAYER_RUN_SPEED * 0.5) < 1e-8);
+  damageNomadMount(mount, 100, 5);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 0, mount }],
+  });
+  const previousX = mounted.x;
+  worker.tick();
+  assert.ok(
+    Math.abs(mounted.x - previousX - 1.3 * 0.5) < 1e-6,
+    `step=${mounted.x - previousX}, state=${mounted.aiState}, phase=${mounted.mount.phase}`,
+  );
+  worker.dispatch({ type: "wake", index: 1, generation: 0 });
+  const wake = worker.publish().messages.find((message) => message.type === "wake-snapshot");
+  assert.equal(wake.state.mount.phase, "dead");
+});
+
+test("offscreen riders do not advance a detached nomad horse corpse", () => {
+  const worker = createWorkerHarness(0);
+  const mount = createNomadMountState();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit",
+    state: { mount: structuredClone(mount), nomadBandit: true },
+  }));
+  damageNomadMount(mount, 100, 3);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 0, mount, mountDetached: true }],
+  });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.mountDetached, true);
+  assert.equal(simulation.mount.corpseRemaining, 3);
+  assert.equal(simulation.mount.fallProgress, 0);
+});
+
+test("offscreen mounted nomads pursue at the lord horse sprint speed", () => {
+  const worker = createWorkerHarness(0);
+  const target = {
+    index: 9, x: 25, z: 0, groundY: 0, faction: "lord",
+    alive: true, weaponType: 0, role: "soldier",
+  };
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", speed: 1.3,
+    aiState: "engage", combatActive: true, targetIndex: 9,
+    combatTarget: target, visionRange: 50,
+    state: { mount: createNomadMountState(), nomadBandit: true },
+  }));
+  worker.dispatch({ type: "sync-combatants", replace: true, final: true, combatants: [target] });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.aiState, "engage");
+  assert.ok(Math.abs(simulation.x - getHorseRidingSpeed(PLAYER_RUN_SPEED, true) * 0.5) < 1e-6);
+});
+
+test("offscreen nomad mount damage and corpse progress survive worker handoff", () => {
+  const worker = createWorkerHarness();
+  const mount = createNomadMountState();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit",
+    state: { mount: structuredClone(mount), nomadBandit: true },
+  }));
+  const initialState = worker.tick().find((entry) => entry.type === "updates").updates[0].state;
+  assert.equal(initialState.nomadBandit, true);
+  const beforeDamage = structuredClone(initialState.mount);
+  assert.equal(beforeDamage.health, 100);
+  damageNomadMount(mount, 20, 2);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 0, mount: structuredClone(mount) }],
+  });
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 0, mount: beforeDamage }],
+  });
+  assert.equal(worker.getSimulationState(1).mount.health, 80);
+  damageNomadMount(mount, 80, 2);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 1, mount: structuredClone(mount) }],
+  });
+  assert.equal(worker.getSimulationState(1).mount.health, 80);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 0, mount: structuredClone(mount) }],
+  });
+  const updated = worker.tick().find((entry) => entry.type === "updates").updates[0].state.mount;
+  assert.equal(updated.phase, "dead");
+  assert.equal(updated.health, 0);
+  assert.equal(updated.corpseRemaining, 1.5);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, generation: 0, mount: structuredClone(mount) }],
+  });
+  assert.equal(worker.getSimulationState(1).mount.corpseRemaining, 1.5);
+  worker.dispatch({ type: "wake", index: 1, generation: 0 });
+  const wake = worker.publish().messages.find((entry) => entry.type === "wake-snapshot");
+  assert.equal(wake.state.nomadBandit, true);
+  assert.equal(wake.state.mount.corpseRemaining, 1.5);
+  assert.equal(wake.state.mount.revision, mount.revision);
+});
+
 test("adding and removing a camp synchronizes navigation and sight for sleeping NPCs", () => {
   const worker = createWorkerHarness();
   const simulation = createSimulation();
@@ -357,6 +930,28 @@ test("adding and removing a camp synchronizes navigation and sight for sleeping 
   assert.equal(navigation.boxes[0].sceneObjectId, "bandit-camp-1");
   assert.equal(navigation.lineOfSightBoxes.length, 2);
   assert.equal(navigation.lineOfSightBoxes[0].sceneObjectId, "other");
+});
+
+test("relocating a horse replaces its offscreen navigation and sight obstacles", () => {
+  const worker = createWorkerHarness();
+  const simulation = createSimulation();
+  simulation.navigation.boxes = [
+    { sceneObjectId: "central-lord-horse", minX: 1 },
+    { sceneObjectId: "other", minX: 3 },
+  ];
+  simulation.navigation.lineOfSightBoxes = [
+    { sceneObjectId: "central-lord-horse", minX: 1 },
+    { sceneObjectId: "other", minX: 3 },
+  ];
+  worker.dispatch(simulation);
+  worker.dispatch({
+    type: "add-scene-obstacle", id: "central-lord-horse",
+    boxes: [{ sceneObjectId: "central-lord-horse", minX: 8 }],
+    lineOfSightBoxes: [{ sceneObjectId: "central-lord-horse", minX: 8 }],
+  });
+  const navigation = worker.getSimulationState(simulation.index).navigation;
+  assert.deepEqual(Array.from(navigation.boxes, (box) => box.minX), [3, 8]);
+  assert.deepEqual(Array.from(navigation.lineOfSightBoxes, (box) => box.minX), [3, 8]);
 });
 
 test("offscreen camp bandits keep their routine across a wake and sleep handoff", () => {
@@ -507,6 +1102,282 @@ test("offscreen camp raiders travel to the village and return without teleportin
   assert.ok(worker.getSimulationState(1).x < 102);
 });
 
+test("offscreen raiders do not pursue civilians outside an empty village", () => {
+  for (const overrides of [
+    {
+      role: "bandit",
+      faction: "bandit",
+      banditCampId: 0,
+      banditCampMode: "village-raid",
+      campRaidVillageX: 0,
+      campRaidVillageZ: 0,
+    },
+    {
+      role: "bandit",
+      faction: "nomad-bandit",
+      nomadInvasionBatchId: 1,
+      nomadInvasionMode: "raid",
+      nomadInvasionGoalX: 0,
+      nomadInvasionGoalZ: 0,
+    },
+  ]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      ...overrides,
+      x: 59,
+      z: 0,
+      goalX: 0,
+      goalZ: 0,
+      route: [],
+      villageHuntActive: true,
+      villageWorkPoints: [{ x: 0, z: 0 }],
+      campRaidVillageX: 0,
+      campRaidVillageZ: 0,
+      campX: -100,
+      campZ: 0,
+    }));
+    syncTypedCombatants(worker, [{
+      index: 2,
+      alive: true,
+      role: "civilian",
+      faction: "civilian",
+      weaponType: 0,
+      x: 81,
+      z: 0,
+    }]);
+
+    const result = worker.tick().find((message) => message.type === "updates");
+    assert.equal(result.updates[0].state.villageHuntActive, false);
+    assert.equal(result.updates[0].state.targetIndex, -1);
+    assert.equal(result.actions.some((action) => action.targetIndex === 2), false);
+    syncTypedCombatants(worker, [{
+      index: 2, alive: true, role: "civilian", faction: "civilian",
+      weaponType: 0, x: 80, z: 0,
+    }]);
+    const nearbyResult = worker.tick().find((message) => message.type === "updates");
+    assert.equal(nearbyResult.updates[0].state.villageHuntActive, true);
+    assert.equal(nearbyResult.updates[0].state.targetIndex, 2);
+  }
+});
+
+test("worker wake transfers the complete current navigation path", () => {
+  const worker = createWorkerHarness();
+  const path = Array.from({ length: 12 }, (_, index) => ({
+    x: index + 1,
+    z: (index + 1) * 2,
+  }));
+  worker.dispatch(createSimulation({
+    x: 0,
+    z: 0,
+    goalX: 12,
+    goalZ: 24,
+    route: [],
+    handoffPath: path,
+  }));
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+
+  assert.ok(wake.pathBuffer instanceof ArrayBuffer);
+  const coordinates = Array.from(new Float64Array(wake.pathBuffer));
+  assert.deepEqual(coordinates, path.flatMap(({ x, z }) => [x, z]));
+  assert.ok(worker.getLastTransfers().includes(wake.pathBuffer));
+});
+
+test("offscreen NPCs sidestep a nearby obstacle before starting a path search", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "soldier",
+    faction: "lord",
+    aiState: "patrol",
+    x: 0,
+    z: 0,
+    goalX: 10,
+    goalZ: 0,
+    route: [{ x: 10, z: 0 }],
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{ minX: 4, maxX: 5, minY: 0, maxY: 4, minZ: -1, maxZ: 1 }],
+    },
+  }));
+
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(simulation.stuckDetour);
+  assert.ok(Math.hypot(simulation.x, simulation.z) > 0);
+  assert.notEqual(simulation.z, 0);
+  assert.equal(worker.pathFindCalls(), 0);
+});
+
+test("offscreen camp bandits and villagers use full paths around large static obstacles", () => {
+  for (const scenario of [
+    {
+      name: "camp",
+      x: 100, z: 200,
+      overrides: {
+        role: "bandit", faction: "bandit", banditCampId: 0, banditCampMode: "camp",
+        campX: 100, campZ: 200, campSlot: 0, campRandomState: 42,
+        campActivity: "patrol", campTaskPhase: "travel", campTaskTimer: 30,
+        campGoalX: 114, campGoalZ: 200, aiState: "camp-patrol",
+      },
+    },
+    {
+      name: "village",
+      x: 20, z: -160,
+      overrides: {
+        role: "civilian", profession: "citizen", aiState: "village-work",
+        taskPhase: "travel", taskTimer: 100, thinkTimer: 100,
+      },
+    },
+  ]) {
+    const worker = createWorkerHarness();
+    const { x, z } = scenario;
+    worker.dispatch({
+      type: "static-obstacles",
+      bounds: new Float64Array([x + 5, x + 9, 0, 3, z - 3, z + 3]),
+    });
+    worker.dispatch(createSimulation({
+      x, z, goalX: x + 14, goalZ: z, route: [], ...scenario.overrides,
+    }));
+    let planned = false;
+    let arrived = false;
+    for (let tick = 0; tick < 30; tick += 1) {
+      worker.tick();
+      const state = worker.getSimulationState(1);
+      assert.equal(worker.isWalkable(state.navigation, state.x, state.z), true, scenario.name);
+      if (state.path.length > 1 && !state.stuckDetour) planned = true;
+      if (Math.hypot(state.x - (x + 14), state.z - z) < 0.9) {
+        arrived = true;
+        break;
+      }
+    }
+    assert.ok(planned, `${scenario.name} must use a complete path`);
+    assert.ok(arrived, `${scenario.name} must reach its destination`);
+  }
+});
+
+test("offscreen villagers do not replace a large-obstacle path with a road shortcut", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch({
+    type: "static-obstacles",
+    bounds: new Float64Array([-2, 2, 0, 3, -184, -180]),
+  });
+  worker.dispatch(createSimulation({
+    x: 6, z: -140, goalX: 0, goalZ: -200, route: [],
+    role: "civilian", profession: "citizen", aiState: "village-work",
+    taskPhase: "travel", taskTimer: 100, thinkTimer: 100,
+  }));
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.ok(state.path.length > 1);
+  assert.deepEqual({ ...state.path[state.path.length - 1] }, { x: 0, z: -200 });
+});
+
+test("offscreen garrison paths treat every central tower as a static obstacle", () => {
+  const worker = createWorkerHarness();
+  const wallEdge = 120 * world.fortificationFootprintScale;
+  const sideTowerX = 20 * world.fortificationScale;
+  const positions = [
+    { x: -wallEdge, z: -wallEdge },
+    { x: wallEdge, z: -wallEdge },
+    { x: -wallEdge, z: wallEdge },
+    { x: wallEdge, z: wallEdge },
+    { x: -sideTowerX, z: -wallEdge },
+    { x: sideTowerX, z: -wallEdge },
+  ];
+  const towerBoxes = createCentralTowerNavigationCollisionBoxes({
+    positions,
+    outerRadius: 10 * world.fortificationScale,
+    upperOuterRadius: 8.5 * world.fortificationScale,
+    wallTopY: 6,
+    passageTopY: 7,
+    bodyHeight: 30 * world.fortificationScale,
+    topY: 9,
+    passageHalfAngle: 0.1,
+  });
+  sendStaticObstacles({ postMessage: (message) => worker.dispatch(message) }, towerBoxes);
+  const job = {
+    centralWall: null,
+    avoidPatrolBuildings: false,
+    garrisonInterior: {
+      x: 0, z: 0, halfExtent: 100, groundY: 0,
+      rotationCosine: 1, rotationSine: 0,
+    },
+    radius: 0.3,
+    height: 1.8,
+    patrolBuildingBoxes: [],
+    patrolOriginX: 0,
+    patrolOriginZ: 0,
+  };
+  for (const tower of positions) {
+    assert.equal(
+      worker.isWalkable(job, tower.x + 10 * world.fortificationScale, tower.z),
+      false,
+    );
+  }
+});
+
+test("offscreen camp and village NPCs preserve time-sliced obstacle searches", () => {
+  for (const overrides of [
+    {
+      role: "bandit", faction: "bandit", banditCampId: 0, banditCampMode: "camp",
+      campX: -8, campZ: 0, campSlot: 0, campRandomState: 42,
+      campActivity: "patrol", campTaskPhase: "travel", campTaskTimer: 30,
+      campGoalX: 8, campGoalZ: 0, aiState: "camp-patrol",
+    },
+    {
+      role: "civilian", profession: "citizen", aiState: "village-work",
+      taskPhase: "travel", taskTimer: 100, thinkTimer: 100,
+    },
+  ]) {
+    const worker = createWorkerHarness(undefined, StableMinHeap, 0.5);
+    worker.dispatch({
+      type: "static-obstacles",
+      bounds: new Float64Array([-2, 2, 0, 3, -3, 3]),
+    });
+    worker.dispatch(createSimulation({
+      x: -8, z: 0, goalX: 8, goalZ: 0, route: [], ...overrides,
+    }));
+    worker.tick();
+    assert.equal(worker.pendingPaths(), 1);
+    for (let tick = 0; tick < 10; tick += 1) worker.tick();
+    assert.equal(worker.pendingPaths(), 1);
+    let slices = 0;
+    while (worker.pendingPaths() && slices < 10000) {
+      assert.equal(worker.runScheduled(), true);
+      slices += 1;
+    }
+    assert.equal(worker.pendingPaths(), 0);
+    assert.ok(worker.getSimulationState(1).path.length > 1);
+  }
+});
+
+test("offscreen camp patrol replans when a large scene obstacle is registered", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    x: 100, z: 200, goalX: 114, goalZ: 200, route: [],
+    role: "bandit", faction: "bandit", banditCampId: 0, banditCampMode: "camp",
+    campX: 100, campZ: 200, campSlot: 0, campRandomState: 42,
+    campActivity: "patrol", campTaskPhase: "travel", campTaskTimer: 30,
+    campGoalX: 114, campGoalZ: 200, aiState: "camp-patrol",
+  }));
+  worker.dispatch({
+    type: "add-scene-obstacle", id: "camp-tent",
+    boxes: [{ sceneObjectId: "camp-tent", minX: 105, maxX: 109, minY: 0, maxY: 3, minZ: 197, maxZ: 203 }],
+    lineOfSightBoxes: [],
+  });
+  let arrived = false;
+  for (let tick = 0; tick < 30; tick += 1) {
+    worker.tick();
+    const state = worker.getSimulationState(1);
+    assert.equal(worker.isWalkable(state.navigation, state.x, state.z), true);
+    if (Math.hypot(state.x - 114, state.z - 200) < 0.9) {
+      arrived = true;
+      break;
+    }
+  }
+  assert.ok(arrived);
+});
+
 test("failed raid pathfinding does not replace the village goal with camp wandering", () => {
   const worker = createWorkerHarness();
   worker.dispatch(createSimulation({
@@ -548,6 +1419,40 @@ test("failed raid pathfinding does not replace the village goal with camp wander
   assert.equal(simulation.goalZ, 0);
   assert.equal(simulation.aiState, "village-raid");
   assert.equal(simulation.path.length, 0);
+});
+
+test("offscreen village raiders continue from a reachable point when the raid goal is blocked", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit",
+    faction: "bandit",
+    banditCampId: 0,
+    banditCampMode: "village-raid",
+    x: 0,
+    z: 0,
+    campRaidVillageX: 10,
+    campRaidVillageZ: 0,
+    goalX: 10,
+    goalZ: 0,
+    aiState: "village-raid",
+    route: [],
+    villageWorkPoints: [{ x: 10, z: -10 }, { x: 10, z: 10 }],
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{ minX: 9, maxX: 11, minY: 0, maxY: 4, minZ: -1, maxZ: 1 }],
+    },
+  }));
+
+  worker.tick();
+  let simulation = worker.getSimulationState(1);
+  assert.notEqual(simulation.goalX, 10);
+  assert.ok(simulation.x > 0);
+
+  for (let i = 0; i < 12; i += 1) worker.tick();
+  simulation = worker.getSimulationState(1);
+  assert.ok(Number.isSafeInteger(simulation.villageRaidWanderStep));
+  assert.notEqual(simulation.goalZ, 0);
+  assert.ok(simulation.x > 0);
 });
 
 test("offscreen village wandering continues through a wake and sleep handoff", () => {
@@ -619,7 +1524,7 @@ test("village and returning raiders do not switch to a central siege after comba
   }
 });
 
-test("legacy offscreen camp castle orders are redirected back to camp", () => {
+test("offscreen camp castle orders enter siege mode and survive wake", () => {
   const worker = createWorkerHarness();
   worker.dispatch(createSimulation({
     role: "bandit", faction: "bandit", banditCampId: 0, banditCampMode: "camp",
@@ -632,21 +1537,69 @@ test("legacy offscreen camp castle orders are redirected back to camp", () => {
     type: "bandit-camp-order", index: 1, generation: 0,
     order: {
       campOrderRevision: 1, banditCampMode: "castle-raid", aiState: "approach",
-      factionExpedition: true, factionDeparted: true, targetCastleId: "central",
+      factionExpedition: false, factionDeparted: false, targetCastleId: "central",
       castleTarget: { x: 0, z: -31, attackRadius: 2 },
       goalX: 0, goalZ: -31,
     },
   });
   const state = worker.getSimulationState(1);
-  assert.equal(state.banditCampMode, "return");
-  assert.equal(state.aiState, "camp-return");
+  assert.equal(state.banditCampMode, "castle-raid");
+  assert.equal(state.aiState, "approach");
   assert.equal(state.factionExpedition, false);
   assert.equal(state.factionDeparted, false);
-  assert.equal(state.targetCastleId, null);
-  assert.equal(state.castleTarget, null);
-  assert.equal(state.goalX, 45);
-  assert.equal(state.goalZ, -55);
-  assert.equal(state.gateAttackSlot, -1);
+  assert.equal(state.targetCastleId, "central");
+  assert.equal(state.castleTarget.z, -31);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(wake.state.banditCampMode, "castle-raid");
+});
+
+test("offscreen camp raiders attack their assigned outer castle", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "bandit", banditCampId: 0, banditCampMode: "camp",
+    x: 0, z: 0, speed: 2, campX: 0, campZ: 0, route: [],
+  }));
+  worker.dispatch({
+    type: "bandit-camp-order", index: 1, generation: 0,
+    order: {
+      campOrderRevision: 1, banditCampMode: "castle-raid", aiState: "approach",
+      factionExpedition: false, factionDeparted: false, targetCastleId: "outer",
+      castleTarget: { x: 10, z: 0, attackRadius: 1.4 },
+      goalX: 10, goalZ: 0, combatMode: "attack-castle",
+    },
+  });
+  let attacked = false;
+  for (let tick = 0; tick < 12; tick += 1) {
+    const update = worker.tick().find((message) => message.type === "updates");
+    attacked ||= update.actions.some((action) => action.structure?.targetCastleId === "outer");
+  }
+  assert.equal(attacked, true);
+});
+
+test("offscreen bandits report entering hostile but not allied castle zones", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch({
+    type: "bandit-castle-zones",
+    castles: [
+      { id: "central", x: 0, z: 0, wallHalfExtent: 30, rotationCosine: 1, rotationSine: 0, faction: "lord" },
+      { id: "outer", x: 300, z: 0, wallHalfExtent: 30, rotationCosine: 1, rotationSine: 0, faction: "bandit" },
+    ],
+  });
+  worker.dispatch(createSimulation({
+    index: 1, x: 75, z: 0, speed: 0, role: "bandit", faction: "nomad-bandit",
+    state: { nomadBandit: true, nomadInvasionBatchId: 1, nomadInvasionMode: "travel",
+      nomadInvasionGoalX: 100, nomadInvasionGoalZ: 0 },
+  }));
+  worker.dispatch(createSimulation({
+    index: 2, x: 300, z: 0, speed: 0, role: "bandit", faction: "bandit",
+    banditCampId: 0, banditCampMode: "return", campX: 350, campZ: 0,
+  }));
+  const update = worker.tick().find((message) => message.type === "updates");
+  const sightings = update.actions.filter((action) => action.worldAction?.type === "bandit-castle-approach");
+  assert.equal(sightings.length, 1);
+  assert.equal(sightings[0].actorIndex, 1);
+  assert.equal(sightings[0].worldAction.castleId, "central");
 });
 
 test("offscreen 30 second failsafe relocates a blocked citizen and preserves its goal on wake", () => {
@@ -764,6 +1717,110 @@ test("offscreen village citizens flee to the closed gate, then roam inside the c
   assert.ok(Math.abs(simulation.z) < 29);
   assert.equal(simulation.refugeSafeTimer, 0);
   assert.notEqual(simulation.goalZ, simulation.z);
+});
+
+test("sheltered citizens flee opposite a visible bandit and retain that state on wake", () => {
+  for (const faction of ["bandit", "nomad-bandit"]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      role: "civilian", profession: "citizen", faction: "civilian", weaponType: -1,
+      x: 0, z: 0, groundY: 0, goalX: 0, goalZ: 0,
+      refugeCastleId: "central", refugeState: "shelter", aiState: "castle-wander",
+      route: [], targetCastleId: null,
+      refugeGate: { outsideX: 0, outsideZ: -35, insideX: 0, insideZ: -25, insideHalfExtent: 29, threatRange: 28 },
+      villageReturn: { home: { x: 0, z: -140 }, entry: { x: 0, z: -130 }, gateFaceZ: -32, gateHalfWidth: 3 },
+    }));
+    syncTypedCombatants(worker, [{
+      index: 2, alive: true, role: "bandit", faction, weaponType: 0,
+      x: 4, z: 0, groundY: 0,
+    }]);
+    worker.tick();
+    const simulation = worker.getSimulationState(1);
+    assert.equal(simulation.refugeState, "shelter", faction);
+    assert.equal(simulation.aiState, "flee", faction);
+    assert.equal(simulation.fleeTargetIndex, 2, faction);
+    assert.ok(simulation.goalX < 0, faction);
+    assert.ok(simulation.x < 0, faction);
+    worker.dispatch({ type: "wake", index: 1 });
+    const wake = worker.tick().find((entry) => entry.type === "wake-snapshot");
+    assert.equal(wake.state.aiState, "flee", faction);
+    assert.equal(wake.state.fleeTargetIndex, 2, faction);
+  }
+});
+
+test("offscreen fleeing villagers keep outside refuge across hit and visibility handoff until safe", () => {
+  const worker = createWorkerHarness();
+  const gate = {
+    outsideX: 0, outsideZ: -35, insideX: 0, insideZ: -25,
+    insideHalfExtent: 29, threatRange: 28, castleThreatRadius: 75,
+  };
+  const village = {
+    home: { x: 0, z: -150 }, entry: { x: 0, z: -148 },
+    road: { x: 0, z: -140 }, gateFaceZ: -32, gateHalfWidth: 3,
+  };
+  const initial = createSimulation({
+    role: "civilian", profession: "citizen", faction: "civilian", weaponType: -1,
+    x: 0, z: -32, groundY: 0, aiState: "flee", refugeState: "flee",
+    refugeCastleId: "central", villageGateClosed: false, refugeGate: gate,
+    villageReturn: village, villageWorkPoints: [{ x: 0, z: -150 }],
+    centralRefugeAreaUnsafe: true, visionRange: 28, route: [],
+  });
+  worker.dispatch(initial);
+  syncTypedCombatants(worker, [{
+    index: 2, alive: true, role: "bandit", faction: "nomad-bandit",
+    weaponType: 0, x: 0, z: -25, groundY: 0, insideCentralCastle: true,
+  }]);
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.equal(state.refugeState, "outside");
+  assert.equal(state.refugeEscapeGoalReady, true);
+  assert.ok(Math.hypot(state.goalX, state.goalZ) >= 105);
+  assert.ok(Math.hypot(state.goalX, state.goalZ + 150) >= 90);
+  const goal = [state.goalX, state.goalZ];
+  worker.dispatch({ type: "citizen-refuge", index: 1, generation: 0, refugeGate: gate, villageReturn: village });
+  assert.equal(state.refugeState, "outside");
+  assert.deepEqual([state.goalX, state.goalZ], goal);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(wake.state.refugeState, "outside");
+  assert.equal(wake.state.refugeEscapeGoalReady, true);
+  assert.deepEqual([wake.goalX, wake.goalZ], goal);
+
+  const resumed = createWorkerHarness();
+  resumed.dispatch({ ...initial, x: wake.x, z: wake.z, state: wake.state, goalX: wake.goalX, goalZ: wake.goalZ });
+  resumed.dispatch({ type: "sync-states", centralRefugeAreaUnsafe: true, states: [{ index: 1 }] });
+  resumed.tick();
+  assert.equal(resumed.getSimulationState(1).refugeState, "outside");
+  resumed.dispatch({ type: "sync-states", centralRefugeAreaUnsafe: false, states: [{ index: 1 }] });
+  resumed.tick();
+  const returned = resumed.getSimulationState(1);
+  assert.equal(returned.refugeState, null);
+  assert.equal(returned.aiState, "travel-village");
+  assert.equal(returned.commutePhase, "village");
+  assert.equal(returned.goalZ, village.entry.z);
+});
+
+test("offscreen fleeing villagers do not react to an occluded castle enemy", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "civilian", profession: "citizen", faction: "civilian", weaponType: -1,
+    x: 0, z: -32, groundY: 0, aiState: "flee", refugeState: "flee",
+    refugeCastleId: "central", villageGateClosed: true, visionRange: 28,
+    refugeGate: {
+      outsideX: 0, outsideZ: -35, insideX: 0, insideZ: -25,
+      insideHalfExtent: 29, threatRange: 28, castleThreatRadius: 75,
+    },
+    villageReturn: { home: { x: 0, z: -150 } },
+    villageWorkPoints: [{ x: 0, z: -150 }],
+    dynamicLineOfSightBoxes: [{ minX: -2, maxX: 2, minY: 0, maxY: 3, minZ: -30, maxZ: -29 }],
+    centralRefugeAreaUnsafe: true, route: [],
+  }));
+  syncTypedCombatants(worker, [{
+    index: 2, alive: true, role: "bandit", faction: "nomad-bandit",
+    weaponType: 0, x: 0, z: -25, groundY: 0, insideCentralCastle: true,
+  }]);
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).refugeState, "flee");
 });
 
 test("castle commuters flee without teleporting and keep refuge state on wake", () => {
@@ -896,6 +1953,7 @@ test("offscreen recruitment officer fights and returns across a wake handoff", (
     recruitmentStation: station, aiState: "recruitment-desk", taskPhase: "act",
     x: 0, z: 0, goalX: 0, goalZ: 0, route: [],
   });
+
   worker.dispatch(initial);
   worker.tick();
   assert.equal(worker.getSimulationState(1).aiState, "recruitment-desk");
@@ -925,6 +1983,37 @@ test("offscreen recruitment officer fights and returns across a wake handoff", (
   assert.equal(officer.moving, false);
   assert.equal(canRecruitFromOfficer({ ...officer, renderActive: true, offscreenWakePending: true }), false);
   assert.equal(canRecruitFromOfficer({ ...officer, renderActive: true, offscreenWakePending: false }), true);
+});
+
+test("offscreen seated officer escapes chair collision before combat and retries blocked exits", () => {
+  const worker = createWorkerHarness();
+  const station = { x: 0, z: 0, seatZ: -1.25, heading: 0 };
+  worker.dispatch(createSimulation({
+    role: "soldier", faction: "lord", profession: "recruiter",
+    recruitmentStation: station, aiState: "recruitment-desk", taskPhase: "act",
+    x: 0, z: -1.25, goalX: 0, goalZ: -1.25, route: [],
+  }));
+  worker.dispatch({
+    type: "static-obstacles",
+    bounds: new Float64Array([-10, 10, 0, 3, -10, 10]),
+  });
+  syncTypedCombatants(worker, [{
+    index: 2, alive: true, role: "bandit", faction: "bandit",
+    weaponType: 0, x: 4, z: 0, groundY: 0, insideCentralCastle: true,
+  }]);
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).aiState, "recruitment-desk");
+  assert.equal(worker.getSimulationState(1).z, station.seatZ);
+
+  worker.dispatch({
+    type: "static-obstacles",
+    bounds: new Float64Array([-0.5, 0.5, 0, 1.5, -1.75, -0.75]),
+  });
+  worker.tick();
+  const officer = worker.getSimulationState(1);
+  assert.equal(officer.aiState, "engage");
+  assert.ok(Math.hypot(officer.x, officer.z - station.seatZ) >= 0.8);
+  assert.equal(worker.isWalkable(officer.navigation, officer.x, officer.z), true);
 });
 
 test("offscreen player recruits follow, fight, and resume after a wake handoff", () => {
@@ -1111,7 +2200,14 @@ test("offscreen recruits navigate around obstacles and resume following after ha
   const resumed = createWorkerHarness();
   resumed.dispatch({
     ...initial, x: wake.x, z: wake.z, groundY: wake.groundY,
-    goalX: wake.goalX, goalZ: wake.goalZ, handoffPath: wake.path,
+    goalX: wake.goalX, goalZ: wake.goalZ,
+    handoffPath: Array.from(
+      { length: wake.pathBuffer.byteLength / 16 },
+      (_, index) => ({
+        x: new Float64Array(wake.pathBuffer)[index * 2],
+        z: new Float64Array(wake.pathBuffer)[index * 2 + 1],
+      }),
+    ),
     state: wake.state,
   });
   syncTypedCombatants(resumed, [player]);
@@ -1119,6 +2215,47 @@ test("offscreen recruits navigate around obstacles and resume following after ha
   const result = resumed.getSimulationState(1);
   assert.equal(result.aiState, "follow-player");
   assert.ok(Math.hypot(result.x - player.x, result.z - player.z) <= PLAYER_RECRUIT_FOLLOW_RANGE + 0.1);
+});
+
+test("offscreen villagers route around house collision bounds", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "civilian",
+    profession: "citizen",
+    aiState: "village-work",
+    taskPhase: "travel",
+    x: -8,
+    z: 0,
+    goalX: 8,
+    goalZ: 0,
+    route: [],
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{
+        minX: -3.7,
+        maxX: 3.7,
+        minZ: -3.15,
+        maxZ: 3.15,
+        minY: 0,
+        maxY: 4,
+      }],
+    },
+  }));
+
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).stuckDetour, null);
+  let maximumDetour = 0;
+  for (let index = 0; index < 11; index += 1) {
+    worker.tick();
+    maximumDetour = Math.max(
+      maximumDetour,
+      Math.abs(worker.getSimulationState(1).z),
+    );
+  }
+
+  const villager = worker.getSimulationState(1);
+  assert.ok(maximumDetour > 3.15);
+  assert.ok(villager.x > -8);
 });
 
 test("offscreen recruit map paths transfer all turns only while subscribed", () => {
@@ -1236,6 +2373,83 @@ test("offscreen refugees use their own running speed after spotting a bandit", (
   syncTypedCombatants(worker, []);
   worker.tick();
   assert.equal(simulation.fleeSpeedMultiplier, fleeMultiplier);
+});
+
+test("offscreen central citizens flee visible nomads and retain refuge on handoff", () => {
+  const worker = createWorkerHarness();
+  const gate = { outsideX: 0, outsideZ: -35, insideX: 0, insideZ: -25, insideHalfExtent: 29, threatRange: 28, castleThreatRadius: 75 };
+  const village = { home: { x: 0, z: -150 }, entry: { x: 0, z: -148 } };
+  const initial = createSimulation({
+    role: "civilian", profession: "citizen", faction: "civilian", weaponType: -1,
+    x: 0, z: -42, groundY: 0, route: [], refugeCastleId: null, visionRange: 28,
+    refugeGate: gate, villageReturn: village, villageGateClosed: true,
+    villageWorkPoints: [{ x: 0, z: -150 }], centralRefugeAreaUnsafe: true,
+  });
+  worker.dispatch(initial);
+  const nomad = {
+    index: 2, alive: true, role: "bandit", faction: "nomad-bandit",
+    weaponType: 0, x: 4, z: -42, groundY: 0,
+  };
+  syncTypedCombatants(worker, [nomad]);
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.equal(state.refugeState, "flee");
+  assert.equal(state.refugeCastleId, "central");
+  assert.equal(state.fleeTargetIndex, 2);
+  assert.ok(state.z > -42);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(wake.state.refugeState, "flee");
+  assert.equal(wake.state.fleeTargetIndex, 2);
+  const resumed = createWorkerHarness();
+  resumed.dispatch({ ...initial, x: wake.x, z: wake.z, state: wake.state });
+  syncTypedCombatants(resumed, [nomad]);
+  resumed.tick();
+  assert.equal(resumed.getSimulationState(1).refugeState, "flee");
+});
+
+test("offscreen central citizens escape outside when a visible nomad is inside", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "civilian", profession: "citizen", faction: "civilian", weaponType: -1,
+    x: 0, z: -10, groundY: 0, route: [], refugeCastleId: null, visionRange: 28,
+    refugeGate: { outsideX: 0, outsideZ: -35, insideX: 0, insideZ: -25, insideHalfExtent: 29, threatRange: 28, castleThreatRadius: 75 },
+    villageReturn: { home: { x: 0, z: -150 }, entry: { x: 0, z: -148 } },
+    villageWorkPoints: [{ x: 0, z: -150 }], centralRefugeAreaUnsafe: true,
+  }));
+  syncTypedCombatants(worker, [{
+    index: 2, alive: true, role: "bandit", faction: "nomad-bandit",
+    weaponType: 0, x: 4, z: -10, groundY: 0,
+  }]);
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.equal(state.refugeState, "outside");
+  assert.equal(state.refugeEscapeGoalReady, true);
+  assert.ok(Math.hypot(state.goalX, state.goalZ) >= 105);
+  const goal = [state.goalX, state.goalZ];
+  worker.tick();
+  assert.deepEqual([state.goalX, state.goalZ], goal);
+});
+
+test("offscreen citizens do not start nomad refuge through walls or beyond vision", () => {
+  for (const blocked of [true, false]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      role: "civilian", profession: "citizen", faction: "civilian", weaponType: -1,
+      x: 0, z: -42, groundY: 0, route: [], refugeCastleId: null, visionRange: 12,
+      refugeGate: { outsideX: 0, outsideZ: -35, insideX: 0, insideZ: -25, insideHalfExtent: 29, threatRange: 12 },
+      villageReturn: { home: { x: 0, z: -150 } },
+      dynamicLineOfSightBoxes: blocked
+        ? [{ minX: 1, maxX: 2, minY: 0, maxY: 3, minZ: -44, maxZ: -40 }]
+        : [],
+    }));
+    syncTypedCombatants(worker, [{
+      index: 2, alive: true, role: "bandit", faction: "nomad-bandit",
+      weaponType: 0, x: blocked ? 4 : 20, z: -42, groundY: 0,
+    }]);
+    worker.tick();
+    assert.ok(!worker.getSimulationState(1).refugeState);
+  }
 });
 
 test("offscreen citizen vision follows the soldier range and illumination updates", () => {
@@ -1427,6 +2641,88 @@ test("offscreen bandits in every camp mode attack nearby citizens", () => {
   }
 });
 
+test("village-raiding bandits and nomads pursue fleeing citizens and retarget", () => {
+  for (const faction of ["bandit", "nomad-bandit"]) {
+    const worker = createWorkerHarness();
+    const initial = createSimulation({
+      x: 0, z: -175, groundY: 0,
+      role: "bandit", faction, weaponType: 0,
+      banditCampId: faction === "bandit" ? 0 : null,
+      banditCampMode: faction === "bandit" ? "village-raid" : null,
+      nomadInvasionBatchId: faction === "nomad-bandit" ? 1 : -1,
+      nomadInvasionMode: faction === "nomad-bandit" ? "raid" : null,
+      villageWorkPoints: [{ x: 0, z: -175 }, { x: 0, z: -160 }],
+      goalX: 0, goalZ: -175, route: [], targetCastleId: null,
+    });
+    const fartherCitizen = {
+      index: 2, role: "civilian", faction: "civilian", alive: true,
+      x: 0, z: -125, groundY: 0, weaponType: -1,
+    };
+    const nearestCitizen = {
+      index: 3, role: "civilian", faction: "civilian", alive: true,
+      x: 0, z: -135, groundY: 0, weaponType: -1,
+    };
+    worker.dispatch(initial);
+    syncTypedCombatants(worker, [fartherCitizen, nearestCitizen]);
+    worker.tick();
+    assert.equal(worker.getSimulationState(1).targetIndex, nearestCitizen.index, faction);
+
+    syncTypedCombatants(worker, [
+      fartherCitizen,
+      { ...nearestCitizen, alive: false },
+    ]);
+    worker.tick();
+    assert.equal(worker.getSimulationState(1).targetIndex, fartherCitizen.index, faction);
+
+    const enemySoldier = {
+      index: 4, role: "soldier", faction: "lord", alive: true,
+      x: 0, z: -149, groundY: 0, weaponType: 0,
+    };
+    syncTypedCombatants(worker, [
+      fartherCitizen,
+      { ...nearestCitizen, alive: false },
+      enemySoldier,
+    ]);
+    worker.tick();
+    assert.equal(worker.getSimulationState(1).targetIndex, enemySoldier.index, faction);
+
+    syncTypedCombatants(worker, [
+      fartherCitizen,
+      { ...nearestCitizen, alive: false },
+      { ...enemySoldier, alive: false },
+    ]);
+    worker.tick();
+    assert.equal(worker.getSimulationState(1).targetIndex, fartherCitizen.index, faction);
+
+    worker.dispatch({ type: "wake", index: 1 });
+    const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+    assert.equal(wake.state.villageHuntActive, true, faction);
+  }
+});
+
+test("village raiders advance to the central siege approach when no target remains", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch({
+    type: "bandit-castle-zones",
+    castles: [{
+      id: "central", x: 0, z: 0, wallHalfExtent: 30,
+      rotationCosine: 1, rotationSine: 0, faction: "lord",
+    }],
+  });
+  worker.dispatch(createSimulation({
+    x: 0, z: -175, groundY: 0, role: "bandit", faction: "bandit",
+    banditCampId: 0, banditCampMode: "village-raid",
+    campRaidVillageX: 0, campRaidVillageZ: -175,
+    villageHuntActive: true,
+    villageWorkPoints: [{ x: 0, z: -175 }, { x: 0, z: -160 }],
+    goalX: 0, goalZ: -175, route: [], targetCastleId: null,
+  }));
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.goalZ, -70);
+  assert.ok(simulation.z > -175);
+});
+
 test("offscreen bandits keep citizen targets through sleep and wake", () => {
   const worker = createWorkerHarness();
   const initial = createSimulation({
@@ -1450,6 +2746,96 @@ test("offscreen bandits keep citizen targets through sleep and wake", () => {
   syncTypedCombatants(resumed, [citizen]);
   resumed.tick();
   assert.equal(resumed.getSimulationState(1).targetIndex, citizen.index);
+});
+
+test("a central citizen attack handed to the worker resolves exactly once", () => {
+  const worker = createWorkerHarness();
+  const citizen = {
+    index: 2, role: "civilian", faction: "civilian", alive: true,
+    insideCentralCastle: true, x: 0, z: -1, groundY: 0, weaponType: -1,
+  };
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "bandit", weaponType: 0,
+    x: 0, z: 0, heading: 0, insideCentralCastle: true,
+    actionCooldown: 1.2, combatTarget: citizen, route: [],
+    state: { attackTimer: 0.4, attackResolved: false, attackTargetIndex: 2, targetIndex: 2 },
+  }));
+  syncTypedCombatants(worker, [citizen]);
+  const first = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(first.actions.filter((action) => action.targetIndex === 2).length, 1);
+  const state = worker.getSimulationState(1);
+  assert.equal(state.attackResolved, true);
+  assert.equal(state.attackTargetIndex, -1);
+  const second = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(second.actions.filter((action) => action.targetIndex === 2).length, 0);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((entry) => entry.type === "wake-snapshot");
+  assert.equal(wake.state.attackResolved, true);
+  assert.equal(wake.state.attackTargetIndex, -1);
+});
+
+test("a handed-off melee attack continues chasing a fleeing citizen and resolves once", () => {
+  const worker = createWorkerHarness();
+  const citizen = {
+    index: 2, role: "civilian", faction: "civilian", alive: true,
+    insideCentralCastle: true, x: 0, z: -1.2, groundY: 0, weaponType: -1,
+    moving: true, targetIndex: 1, refugeState: "flee",
+  };
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "bandit", weaponType: 0,
+    x: 0, z: 0, heading: 0, insideCentralCastle: true,
+    goalX: citizen.x, goalZ: citizen.z, actionCooldown: 1.2,
+    combatTarget: citizen, targetIndex: 2, combatActive: true, aiState: "engage",
+    route: [],
+    state: { attackTimer: 0.4, attackResolved: false, attackTargetIndex: 2, targetIndex: 2 },
+  }));
+  syncTypedCombatants(worker, [citizen]);
+  const first = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(first.actions.filter((action) => action.targetIndex === 2).length, 1);
+  assert.equal(worker.getSimulationState(1).moving, true);
+  const second = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(second.actions.filter((action) => action.targetIndex === 2).length, 0);
+});
+
+test("a handed-off sword attack hits at 1.5 but not beyond", () => {
+  for (const [distance, expected] of [[1.5, true], [1.5001, false]]) {
+    const worker = createWorkerHarness();
+    const citizen = {
+      index: 2, role: "civilian", faction: "civilian", alive: true,
+      insideCentralCastle: true, x: 0, z: -distance, groundY: 0, weaponType: -1,
+    };
+    worker.dispatch(createSimulation({
+      role: "bandit", faction: "bandit", weaponType: 0,
+      x: 0, z: 0, heading: 0, insideCentralCastle: true,
+      actionCooldown: 1.2, combatTarget: citizen, route: [],
+      state: { attackTimer: 0.4, attackResolved: false, attackTargetIndex: 2, targetIndex: 2 },
+    }));
+    syncTypedCombatants(worker, [citizen]);
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    assert.equal(update.actions.some((action) => action.targetIndex === 2), expected, `distance ${distance}`);
+  }
+});
+
+test("a handed-off attack misses a dead or out-of-range citizen", () => {
+  for (const mode of ["dead", "out-of-range"]) {
+    const worker = createWorkerHarness();
+    const original = {
+      index: 2, role: "civilian", faction: "civilian", alive: true,
+      insideCentralCastle: true, x: 0, z: -1, groundY: 0, weaponType: -1,
+    };
+    worker.dispatch(createSimulation({
+      role: "bandit", faction: "bandit", weaponType: 0,
+      x: 0, z: 0, heading: 0, insideCentralCastle: true,
+      actionCooldown: 1.2, combatTarget: original, route: [],
+      state: { attackTimer: 0.4, attackResolved: false, attackTargetIndex: 2, targetIndex: 2 },
+    }));
+    syncTypedCombatants(worker, [{
+      ...original, alive: mode !== "dead", z: mode === "out-of-range" ? -8 : -1,
+    }]);
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    assert.equal(update.actions.some((action) => action.targetIndex === 2), false, mode);
+    assert.equal(worker.getSimulationState(1).attackResolved, true, mode);
+  }
 });
 
 test("offscreen bandits cannot attack citizens through blocked sight", () => {
@@ -1787,10 +3173,18 @@ function syncTypedCombatants(worker, combatants, closedOutlyingCastleIds = []) {
       faction: combatant.faction,
       playerRecruited: combatant.playerRecruited === true,
       isPlayer: combatant.isPlayer === true,
+      isLordHorse: combatant.isLordHorse === true,
+      nomadRiderHeightOffset: combatant.nomadRiderHeightOffset ?? 0,
+      nomadMountRevision: combatant.nomadMountRevision,
+      nomadMounted: combatant.nomadMounted === true,
       invulnerable: combatant.invulnerable,
       testEnemyMode: combatant.testEnemyMode === true,
       motionVelocityX: combatant.motionVelocityX ?? 0,
       motionVelocityZ: combatant.motionVelocityZ ?? 0,
+      moving: combatant.moving,
+      targetIndex: combatant.targetIndex,
+      attackTargetIndex: combatant.attackTargetIndex,
+      attackTimer: combatant.attackTimer,
       homeCastleId: combatant.homeCastleId ?? null,
       garrisonLevel: combatant.garrisonLevel ?? null,
       targetCastleId: combatant.targetCastleId ?? null,
@@ -1805,6 +3199,73 @@ function syncTypedCombatants(worker, combatants, closedOutlyingCastleIds = []) {
     closedOutlyingCastleIds,
   });
 }
+
+test("offscreen NPCs preserve a mounted nomad horse target in their combat action", () => {
+  for (const weaponType of [0, 3]) {
+    const target = {
+      index: 9, x: weaponType === 0 ? 1 : 10, z: 0, groundY: 0,
+      faction: "nomad-bandit", role: "bandit", alive: true, weaponType: 1,
+      nomadMounted: true, nomadMountRevision: 3, nomadRiderHeightOffset: 1.1,
+    };
+    const worker = createWorkerHarness(0);
+    worker.dispatch(createSimulation({
+      index: 2, weaponType, primaryWeaponType: weaponType, rangedVisionRange: 40,
+      combatActive: true, combatTarget: target, targetIndex: target.index, aiState: "engage",
+    }));
+    syncTypedCombatants(worker, [target]);
+    const update = worker.tick().find((message) => message.type === "updates");
+    const action = update.actions.find((entry) => entry.targetIndex === target.index);
+    assert.ok(action);
+    assert.equal(action.targetNomadMount, true);
+    assert.equal(action.targetMountRevision, 3);
+    if (weaponType >= 2) assert.equal(action.projectile.endY, 1.22);
+  }
+});
+
+test("offscreen ranged NPCs switch to melee at 2.6 units, including the boundary", () => {
+  for (const [distance, expectedWeapon] of [[2.6, 0], [2.6001, 3]]) {
+    const worker = createWorkerHarness(0);
+    const target = {
+      index: 9, x: distance, z: 0, groundY: 0,
+      faction: "bandit", role: "bandit", alive: true, weaponType: 0,
+    };
+    worker.dispatch(createSimulation({
+      weaponType: 3,
+      primaryWeaponType: 3,
+      combatActive: true,
+      combatTarget: target,
+      targetIndex: target.index,
+      aiState: "engage",
+    }));
+    worker.tick();
+    assert.equal(worker.getSimulationState(1).weaponType, expectedWeapon);
+  }
+});
+
+test("offscreen enemies target the mounted horse and release it after its snapshot disappears", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "bandit", weaponType: 0,
+    isCentralDefender: false, x: 0, z: 0, goalX: 10, goalZ: 0, route: [],
+  }));
+  const horse = {
+    index: 2147483646, generation: 1, isLordHorse: true, alive: true,
+    role: "horse", faction: "lord", weaponType: 0, x: 1.5, z: 0, groundY: 0,
+  };
+  syncTypedCombatants(worker, [horse]);
+  const updates = worker.tick();
+  assert.equal(worker.getCombatant(horse.index).isLordHorse, true);
+  assert.equal(worker.getSimulationState(1).targetIndex, horse.index);
+  assert.ok(updates.some((message) =>
+    message.actions?.some((action) => action.targetIndex === horse.index &&
+      action.targetGeneration === 1)));
+  syncTypedCombatants(worker, []);
+  worker.tick();
+  assert.notEqual(worker.getSimulationState(1).targetIndex, horse.index);
+  syncTypedCombatants(worker, [horse]);
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).targetIndex, horse.index);
+});
 
 test("offscreen snapshots preserve the player's test enemy state", () => {
   const worker = createWorkerHarness();
@@ -1937,6 +3398,125 @@ test("stable heap preserves offscreen routes across varied obstacles and search 
       `route ${seed}`,
     );
   }
+});
+
+test("offscreen A* yields within its slice and completes the same route", () => {
+  const worker = createWorkerHarness(undefined, StableMinHeap, 0.5);
+  const navigation = createSimulation().navigation;
+  navigation.avoidPatrolBuildings = true;
+  navigation.patrolBuildingBoxes = [];
+  navigation.boxes = [{ minX: -2, maxX: 2, minZ: -3, maxZ: 3 }];
+  const start = { x: -8, z: 0 };
+  const goal = { x: 8, z: 0 };
+  const expected = worker.findPath({
+    ...navigation, startX: start.x, startZ: start.z, goalX: goal.x, goalZ: goal.z,
+  }, true);
+  worker.dispatch(createSimulation({
+    ...start, goalX: goal.x, goalZ: goal.z, navigation,
+  }));
+  const simulation = worker.getSimulationState(1);
+  assert.equal(worker.ensurePath(simulation), false);
+  assert.equal(worker.pendingPaths(), 1);
+  assert.equal(simulation.path.length, 0);
+  let slices = 0;
+  while (worker.pendingPaths() && slices < 10000) {
+    assert.equal(worker.runScheduled(), true);
+    slices += 1;
+  }
+  assert.ok(slices > 1);
+  assert.equal(worker.pendingPaths(), 0);
+  assert.ok(worker.maximumPathSlice() <= 4.5);
+  assert.equal(JSON.stringify(simulation.path), JSON.stringify([...expected, goal]));
+});
+
+test("queued offscreen paths are cancelled on changed goals and foreground handoff", () => {
+  const worker = createWorkerHarness(undefined, StableMinHeap, 0.5);
+  const navigation = createSimulation().navigation;
+  navigation.avoidPatrolBuildings = true;
+  navigation.patrolBuildingBoxes = [];
+  navigation.boxes = [{ minX: -2, maxX: 2, minZ: -3, maxZ: 3 }];
+  worker.dispatch(createSimulation({ x: -8, z: 0, goalX: 8, goalZ: 0, navigation }));
+  const simulation = worker.getSimulationState(1);
+  assert.equal(worker.ensurePath(simulation), false);
+  simulation.goalZ = 5;
+  assert.equal(worker.ensurePath(simulation), false);
+  assert.equal(worker.pendingPaths(), 1);
+  let slices = 0;
+  while (worker.pendingPaths() && slices < 10000) {
+    assert.equal(worker.runScheduled(), true);
+    slices += 1;
+  }
+  assert.equal(worker.pendingPaths(), 0);
+  assert.deepEqual(
+    { ...simulation.path[simulation.path.length - 1] },
+    { x: 8, z: 5 },
+  );
+  simulation.goalZ = -5;
+  assert.equal(worker.ensurePath(simulation), false);
+  worker.dispatch({ type: "pause", paused: true });
+  assert.equal(worker.runScheduled(), true);
+  assert.equal(worker.pendingPaths(), 1);
+  worker.dispatch({ type: "wake", index: 1 });
+  assert.equal(worker.pendingPaths(), 0);
+  worker.dispatch({ type: "pause", paused: false });
+  while (worker.runScheduled()) {}
+  assert.equal(simulation.path.length, 0);
+});
+
+test("a paused offscreen mount cancels its pending path when it wakes", () => {
+  const worker = createWorkerHarness(undefined, StableMinHeap, 0.5);
+  const navigation = createSimulation().navigation;
+  navigation.avoidPatrolBuildings = true;
+  navigation.patrolBuildingBoxes = [];
+  navigation.boxes = [{ minX: -2, maxX: 2, minZ: -3, maxZ: 3 }];
+  const state = createNomadMountState();
+  releaseNomadMount(state);
+  const handoff = {
+    type: "nomad-mount-sleep",
+    index: 1073741824,
+    generation: 1,
+    handoffId: 1,
+    x: -8,
+    z: 0,
+    groundY: 0,
+    heading: 0,
+    goalX: 8,
+    goalZ: 0,
+    navigation,
+    state,
+  };
+  worker.dispatch(handoff);
+  worker.tick();
+  assert.equal(worker.pendingPaths(), 1);
+  worker.dispatch({ type: "pause", paused: true });
+  worker.runScheduled();
+  worker.dispatch({ ...handoff, type: "nomad-mount-wake" });
+  assert.equal(worker.pendingPaths(), 0);
+  worker.dispatch({ type: "pause", paused: false });
+  while (worker.runScheduled()) {}
+});
+
+test("offscreen path queue discards searches when collision obstacles change", () => {
+  const worker = createWorkerHarness(undefined, StableMinHeap, 0.5);
+  const navigation = createSimulation().navigation;
+  navigation.avoidPatrolBuildings = true;
+  navigation.patrolBuildingBoxes = [];
+  navigation.boxes = [{ minX: -2, maxX: 2, minZ: -3, maxZ: 3 }];
+  worker.dispatch(createSimulation({ x: -8, z: 0, goalX: 8, goalZ: 0, navigation }));
+  const simulation = worker.getSimulationState(1);
+  assert.equal(worker.ensurePath(simulation), false);
+  worker.dispatch({ type: "static-obstacles", bounds: new Float64Array(0) });
+  assert.equal(worker.runScheduled(), true);
+  assert.equal(worker.pendingPaths(), 0);
+  assert.equal(simulation.path.length, 0);
+  assert.equal(worker.ensurePath(simulation), false);
+  let slices = 0;
+  while (worker.pendingPaths() && slices < 10000) {
+    assert.equal(worker.runScheduled(), true);
+    slices += 1;
+  }
+  assert.equal(worker.pendingPaths(), 0);
+  assert.ok(simulation.path.length > 0);
 });
 
 test("non-central offscreen expeditions use the stable heap when their route is blocked", () => {
@@ -2422,6 +4002,20 @@ test("offscreen soldiers choose a closer NPC rather than preferring the player",
   const update = worker.tick().find((message) => message.type === "updates");
   assert.equal(update.updates[0].state.targetIndex, 2);
   assert.equal(update.actions[0].targetIndex, 2);
+});
+
+test("offscreen nomadic and regular bandits do not target one another", () => {
+  for (const [faction, ally] of [["nomad-bandit", "bandit"], ["bandit", "nomad-bandit"]]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({ role: "bandit", faction, visionRange: 28 }));
+    syncTypedCombatants(worker, [
+      { index: 2, alive: true, role: "bandit", faction: ally, weaponType: 0, x: 1, z: 0 },
+      { index: 3, alive: true, role: "soldier", faction: "lord", weaponType: 0, x: 3, z: 0 },
+    ]);
+    const update = worker.tick().find((message) => message.type === "updates");
+    assert.equal(update.updates[0].state.targetIndex, 3);
+    assert.ok(update.actions.every((action) => action.targetIndex !== 2));
+  }
 });
 
 test("offscreen soldiers replace a locked or retaliatory enemy with the closest combatant", () => {
@@ -2913,6 +4507,61 @@ test("offscreen crossbow trails use bolt speed while bow trails remain unchanged
     bolt.endZ - bolt.startZ,
   ) / bolt.duration - 57) < 1e-6);
   assert.equal(projectile(3).duration, 0.7);
+});
+
+test("offscreen projectile snapshots preserve rider height and mount revisions", () => {
+  const worker = createWorkerHarness(0.9);
+  const mount = createNomadMountState();
+  const rider = {
+    nomadBandit: true, alive: true, scale: 0.9, mount,
+  };
+  worker.dispatch(createSimulation({
+    ...rider, faction: "nomad-bandit", role: "bandit", weaponType: 3,
+  }));
+  const offset = getNomadRiderHeightOffset(rider);
+  syncTypedCombatants(worker, [{
+    index: 2, alive: true, faction: "lord", weaponType: 0, x: 0, z: 10,
+    nomadRiderHeightOffset: offset, nomadMountRevision: 3,
+  }]);
+  const target = worker.getCombatant(2);
+  assert.equal(target.nomadRiderHeightOffset, offset);
+  worker.setSimulationState(1, { action: target });
+  const action = worker.publish().messages.find((message) => message.type === "updates").actions[0];
+  assert.ok(Math.abs(action.projectile.startY - offset - 1.25) < 1e-6);
+  assert.equal(action.projectile.endY, offset + 1.05);
+  assert.equal(action.actorMountRevision, 0);
+  assert.equal(action.targetMountRevision, 3);
+
+  syncTypedCombatants(worker, [{
+    index: 2, alive: true, faction: "lord", weaponType: 0, x: 0, z: 10,
+    nomadRiderHeightOffset: 0, nomadMountRevision: 4,
+  }]);
+  assert.equal(worker.getCombatant(2).nomadRiderHeightOffset, 0);
+  worker.setSimulationState(1, {
+    mount: { ...mount, phase: "dead", revision: 1 },
+    action: worker.getCombatant(2),
+  });
+  const dismounted = worker.publish().messages.find((message) => message.type === "updates").actions[0];
+  assert.equal(dismounted.projectile.startY, 1.25);
+  assert.equal(dismounted.projectile.endY, 1.05);
+  assert.equal(dismounted.actorMountRevision, 1);
+  assert.equal(dismounted.targetMountRevision, 4);
+});
+
+test("offscreen ranged visibility follows mounted and dismounted rider heights", () => {
+  const worker = createWorkerHarness();
+  const shooter = {
+    x: 0, z: 0, groundY: 0, alive: true, role: "bandit", faction: "nomad-bandit",
+    weaponType: 3, nomadBandit: true, scale: 0.9, mount: { phase: "mounted" },
+    navigation: {
+      lineOfSightBoxes: [{ minX: 4, maxX: 6, minY: 0, maxY: 1.8, minZ: -1, maxZ: 1 }],
+    },
+  };
+  const target = { x: 10, z: 0, groundY: 0, nomadRiderHeightOffset: getNomadRiderHeightOffset(shooter) };
+  assert.equal(worker.hasClearRangedShot(shooter, target), true);
+  shooter.mount.phase = "dead";
+  target.nomadRiderHeightOffset = 0;
+  assert.equal(worker.hasClearRangedShot(shooter, target), false);
 });
 
 test("offscreen spear soldiers attack at longer reach than sword soldiers", () => {
@@ -3492,6 +5141,122 @@ test("central ground patrol takes its handed-off route around a building before 
   assert.equal(hitsPatrolBuilding([building], snapshot.goalX, snapshot.goalZ, init.navigation.radius), false);
 });
 
+test("central ground patrol follows a full path around a large static obstacle", () => {
+  const worker = createWorkerHarness();
+  const obstacle = { minX: -2, maxX: 2, minY: 0, maxY: 3, minZ: -3, maxZ: 3 };
+  worker.dispatch({
+    type: "static-obstacles",
+    bounds: new Float64Array([
+      obstacle.minX, obstacle.maxX, obstacle.minY, obstacle.maxY,
+      obstacle.minZ, obstacle.maxZ,
+    ]),
+  });
+  const init = createSimulation({
+    x: -7, z: 0, isCentralDefender: true, insideCentralCastle: true,
+    aiState: "patrol", goalX: 7, goalZ: 0,
+    route: [{ x: 7, z: 0 }, { x: 7, z: 8 }], loopRoute: true,
+  });
+  worker.dispatch(init);
+
+  let followedFullPath = false;
+  let reachedGoal = false;
+  for (let tick = 0; tick < 30; tick += 1) {
+    worker.tick();
+    const state = worker.getSimulationState(1);
+    assert.equal(worker.isWalkable(state.navigation, state.x, state.z), true);
+    if (state.path.length > 1 && !state.stuckDetour) followedFullPath = true;
+    if (Math.hypot(state.x - 7, state.z) < 1) {
+      reachedGoal = true;
+      break;
+    }
+  }
+  assert.ok(followedFullPath, "the worker retains the planned path instead of a short sidestep");
+  assert.ok(reachedGoal, "the patrol reaches its original goal without crossing the obstacle");
+});
+
+test("central ground patrol recovers a stalled existing path without skipping its goal", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch({
+    type: "static-obstacles",
+    bounds: new Float64Array([4.5, 6.5, 0, 3, -3, 3]),
+  });
+  worker.dispatch(createSimulation({
+    x: 0, z: 0, speed: 0, isCentralDefender: true, insideCentralCastle: true,
+    aiState: "patrol", goalX: 10, goalZ: 0,
+    route: [{ x: 10, z: 0 }, { x: 10, z: 10 }], loopRoute: true,
+    handoffPath: [{ x: 4, z: 2 }, { x: 10, z: 0 }],
+  }));
+  worker.setSimulationState(1, {
+    navStuckAnchorX: 0, navStuckAnchorZ: 0, navStuckTimer: 2.5,
+  });
+  syncTypedCombatants(worker, [{
+    index: 2, x: 1, z: 0, groundY: 0, alive: true,
+    role: "soldier", faction: "lord", weaponType: 0,
+  }]);
+  worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.ok(Math.hypot(state.x, state.z) > 0);
+  assert.equal(state.routeIndex, 0);
+  assert.deepEqual([state.goalX, state.goalZ], [10, 0]);
+  assert.equal(state.navStuckTimer, 0);
+  assert.ok(!state.stuckDetour);
+  assert.equal(worker.isWalkable(state.navigation, state.x, state.z), true);
+  assert.ok(Math.hypot(state.x - 1, state.z) >= state.navigation.radius * 2);
+  worker.dispatch({ type: "wake", index: 1 });
+  const snapshot = worker.publish().messages.find((message) => message.type === "wake-snapshot");
+  assert.deepEqual([snapshot.state.goalX, snapshot.state.goalZ], [10, 0]);
+});
+
+test("central ground patrol keeps a pending path search while waiting for Worker slices", () => {
+  const worker = createWorkerHarness(undefined, StableMinHeap, 0.5);
+  const init = createSimulation({
+    x: -8, z: 0, isCentralDefender: true, insideCentralCastle: true,
+    aiState: "solo-patrol", goalX: 8, goalZ: 0,
+    route: [{ x: 8, z: 0 }, { x: 8, z: 8 }], loopRoute: true,
+  });
+  init.navigation.boxes = [{ minX: -2, maxX: 2, minZ: -3, maxZ: 3 }];
+  worker.dispatch(init);
+  worker.tick();
+  assert.equal(worker.pendingPaths(), 1);
+  for (let tick = 0; tick < 10; tick += 1) worker.tick();
+  const state = worker.getSimulationState(1);
+  assert.equal(worker.pendingPaths(), 1);
+  assert.equal(state.routeIndex, 0);
+  assert.deepEqual([state.goalX, state.goalZ], [8, 0]);
+  let slices = 0;
+  while (worker.pendingPaths() && slices < 10000) {
+    assert.equal(worker.runScheduled(), true);
+    slices += 1;
+  }
+  assert.equal(worker.pendingPaths(), 0);
+  assert.ok(state.path.length > 1);
+});
+
+test("central ground patrol retains its shared stuck timer across sleep and wake", () => {
+  const init = createSimulation({
+    speed: 0, isCentralDefender: true, insideCentralCastle: true,
+    aiState: "solo-patrol", goalX: 10, goalZ: 0,
+    route: [{ x: 10, z: 0 }, { x: 10, z: 10 }], loopRoute: true,
+    state: { navStuckTimer: 1.5, navStuckAnchorX: 0, navStuckAnchorZ: 0 },
+  });
+  const worker = createWorkerHarness();
+  worker.dispatch(init);
+  worker.tick();
+  worker.dispatch({ type: "wake", index: 1 });
+  const snapshot = worker.publish().messages.find((message) => message.type === "wake-snapshot");
+  assert.equal(snapshot.state.navStuckTimer, 2);
+
+  const resumed = createWorkerHarness();
+  resumed.dispatch({ ...init, x: snapshot.x, z: snapshot.z, state: snapshot.state });
+  resumed.tick();
+  assert.equal(resumed.getSimulationState(1).navStuckTimer, 2.5);
+  resumed.tick();
+  const state = resumed.getSimulationState(1);
+  assert.equal(state.navStuckTimer, 0);
+  assert.ok(Math.hypot(state.x, state.z) > 0);
+  assert.deepEqual([state.goalX, state.goalZ], [10, 0]);
+});
+
 test("central ground patrol keeps an unreachable waypoint stable, then advances after a stall", () => {
   const worker = createWorkerHarness();
   const init = createSimulation({
@@ -3833,6 +5598,145 @@ test("offscreen melee defenders keep moving toward an entered attacker", () => {
   assert.equal(updates.state.targetIndex, 9);
   assert.equal(updates.aiState, "engage");
   assert.equal(updates.moving, true);
+});
+
+test("offscreen melee attackers keep chasing moving unlocked targets within attack range", () => {
+  for (const [weaponType, distance] of [
+    [0, 1.2],
+    [1, 2.3],
+    [2, 20],
+  ]) {
+    const worker = createWorkerHarness();
+    const target = {
+      index: 9, x: 0, z: -distance, groundY: 0,
+      faction: "lord", role: "soldier", alive: true, weaponType: 0,
+      motionVelocityZ: -1, targetIndex: 2,
+    };
+    worker.dispatch(createSimulation({
+      role: "bandit", faction: "bandit", weaponType,
+      rangedVisionRange: 40, rangedDrawTimer: weaponType >= 2 ? 1 : 0,
+      x: 0, z: 0, heading: 0, goalX: target.x, goalZ: target.z,
+      route: [], combatTarget: target, targetIndex: target.index,
+      combatActive: true, aiState: "engage", actionCooldown: 0,
+    }));
+    syncTypedCombatants(worker, [target]);
+    const message = worker.tick().find((entry) => entry.type === "updates");
+    const simulation = worker.getSimulationState(1);
+    assert.ok(
+      message.actions.some((action) => action.targetIndex === target.index),
+      `weapon ${weaponType} should attack`,
+    );
+    const shouldMove = weaponType < 2;
+    assert.equal(simulation.moving, shouldMove, `weapon ${weaponType} movement`);
+    assert.equal(
+      simulation.z < 0,
+      shouldMove,
+      `weapon ${weaponType} pursuit movement`,
+    );
+  }
+});
+
+test("offscreen melee bandits move while attacking fleeing citizens tracking them as threats", () => {
+  for (const weaponType of [0, 1]) {
+    for (const localTarget of [false, true]) {
+      const worker = createWorkerHarness();
+      const target = {
+        index: 9, x: 0, z: weaponType === 0 ? -1.2 : -2.3, groundY: 0,
+        faction: "civilian", role: "civilian", alive: true, weaponType: -1,
+        moving: true, motionVelocityZ: -1, targetIndex: 1, refugeState: "flee",
+      };
+      worker.dispatch(createSimulation({
+        role: "bandit", faction: "bandit", weaponType,
+        x: 0, z: 0, heading: 0, goalX: target.x, goalZ: target.z,
+        route: [], combatTarget: target, targetIndex: target.index,
+        combatActive: true, aiState: "engage", actionCooldown: 0,
+      }));
+      if (localTarget) {
+        worker.dispatch(createSimulation({
+          ...target, combatActive: false, aiState: "flee",
+          goalX: 0, goalZ: -10, route: [],
+        }));
+        worker.setSimulationState(9, { moving: true, targetIndex: 1 });
+      }
+      syncTypedCombatants(worker, [{ ...target, moving: !localTarget }]);
+      const message = worker.tick().find((entry) => entry.type === "updates");
+      const simulation = worker.getSimulationState(1);
+      const label = `weapon ${weaponType}, local target ${localTarget}`;
+      assert.ok(message.actions.some((action) => action.targetIndex === target.index), label);
+      assert.equal(simulation.moving, true, label);
+      assert.ok(simulation.z < 0, label);
+    }
+  }
+});
+
+test("offscreen melee soldiers stop within attack range when targeted by moving enemies", () => {
+  const worker = createWorkerHarness();
+  const target = {
+    index: 9, x: 0, z: -1.4, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+    motionVelocityZ: -1, targetIndex: 1,
+  };
+  worker.dispatch(createSimulation({
+    role: "soldier", faction: "bandit", weaponType: 0,
+    x: 0, z: 0, heading: 0, goalX: target.x, goalZ: target.z,
+    route: [], combatTarget: target, targetIndex: target.index,
+    combatActive: true, aiState: "engage", actionCooldown: 0,
+  }));
+  syncTypedCombatants(worker, [target]);
+  const message = worker.tick().find((entry) => entry.type === "updates");
+  assert.ok(message.actions.some((action) => action.targetIndex === target.index));
+  assert.equal(worker.getSimulationState(1).moving, false);
+});
+
+test("offscreen melee attackers hold distance from stationary non-combatants during cooldown", () => {
+  const worker = createWorkerHarness();
+  const target = {
+    index: 9, x: 0, z: -1.4, groundY: 0,
+    faction: "civilian", role: "civilian", alive: true, weaponType: -1,
+  };
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "bandit", weaponType: 0,
+    x: 0, z: 0, heading: 0, goalX: target.x, goalZ: target.z,
+    route: [], combatTarget: target, targetIndex: target.index,
+    combatActive: true, aiState: "engage", actionCooldown: 2,
+  }));
+  syncTypedCombatants(worker, [target]);
+  const message = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(
+    message.actions.some((action) => action.targetIndex === target.index),
+    false,
+  );
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.moving, false);
+  assert.equal(simulation.z, 0);
+});
+
+test("offscreen melee pursuit stops at actual attack range and reacts to a new lock", () => {
+  const worker = createWorkerHarness();
+  const target = {
+    index: 9, x: 0, z: -3, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+    motionVelocityZ: -1, targetIndex: 1,
+  };
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "bandit", weaponType: 0,
+    x: 0, z: 0, heading: 0, goalX: target.x, goalZ: target.z,
+    route: [], combatTarget: target, targetIndex: target.index,
+    combatActive: true, aiState: "engage",
+  }));
+  syncTypedCombatants(worker, [target]);
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(Math.abs(simulation.z + 1.5) < 0.000001);
+  worker.tick();
+  assert.equal(simulation.moving, false);
+
+  syncTypedCombatants(worker, [{ ...target, targetIndex: 2 }]);
+  worker.tick();
+  assert.equal(simulation.moving, true);
+  syncTypedCombatants(worker, [target]);
+  worker.tick();
+  assert.equal(simulation.moving, false);
 });
 
 test("offscreen melee central defenders pursue entered attackers around obstacles", () => {
@@ -4446,6 +6350,736 @@ test("low-frequency melee retaliation ignores central wall defenders", () => {
   assert.equal(update.state.targetIndex, -1);
   assert.equal(update.state.combatActive, false);
   assert.equal(update.state.retaliationTargetIndex, -1);
+});
+
+test("offscreen nomad keeps its pending route while waiting longer than stuck recovery", () => {
+  const worker = createWorkerHarness(0, StableMinHeap, 2.1);
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 0,
+    goalX: 100, goalZ: 0, route: [],
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{ minX: 8, maxX: 12, minZ: -2, maxZ: 2 }],
+    },
+    state: {
+      nomadBandit: true, nomadInvasionBatchId: 1,
+      nomadInvasionMode: "travel", nomadInvasionGoalX: 100,
+      nomadInvasionGoalZ: 0,
+    },
+  }));
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  const pendingPath = simulation.path;
+  assert.equal(worker.pendingPaths(), 1);
+  for (let tick = 0; tick < 8; tick += 1) worker.tick();
+  assert.equal(worker.pendingPaths(), 1);
+  assert.strictEqual(simulation.path, pendingPath);
+  assert.equal(simulation.x, 0);
+  assert.equal(simulation.z, 0);
+  for (let slice = 0; worker.pendingPaths() && slice < 12000; slice += 1) {
+    assert.equal(worker.runScheduled(), true);
+  }
+  assert.equal(worker.pendingPaths(), 0);
+  worker.tick();
+  assert.ok(Math.hypot(simulation.x, simulation.z) > 0);
+});
+
+for (const kind of ["manual", "expedition", "nomad"]) test(`central ${kind} attackers retain a time-sliced wall route while waiting for pathfinding`, () => {
+  const worker = createWorkerHarness(0, StableMinHeap, 2.1);
+  const castleTarget = { x: 0, z: -34, attackRadius: 1.4 };
+  worker.dispatch(createSimulation({
+    x: 34, z: 15, route: [], targetCastleId: "central",
+    role: kind === "nomad" ? "bandit" : "soldier",
+    faction: "enemy", centralCastleFaction: "lord", castleTarget,
+    centralSiegeWallExtent: 30,
+    factionExpedition: kind === "expedition",
+    state: kind === "nomad" ? { nomadBandit: true } : {},
+    navigation: {
+      ...createSimulation().navigation,
+      maxMargin: 30,
+      boxes: [{ minX: 28, maxX: 32, minZ: -30, maxZ: 30 }],
+      obstacles: [{ x: 30, z: -30, radius: 4 }],
+    },
+  }));
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  const pendingPath = simulation.path;
+  assert.equal(worker.pendingPaths(), 1);
+  for (let tick = 0; tick < 8; tick += 1) worker.tick();
+  assert.strictEqual(simulation.path, pendingPath);
+  for (let slice = 0; worker.pendingPaths() && slice < 12000; slice += 1) {
+    assert.equal(worker.runScheduled(), true);
+  }
+  assert.equal(worker.pendingPaths(), 0);
+  worker.tick();
+  assert.ok(Math.hypot(simulation.x - 34, simulation.z - 15) > 0);
+  let gateAttack = false;
+  for (let tick = 0; tick < 160 && !gateAttack; tick += 1) {
+    for (let slice = 0; slice < 20 && worker.pendingPaths(); slice += 1) {
+      worker.runScheduled();
+    }
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    gateAttack = update.actions.some((action) => action.structure?.targetType === "gate");
+  }
+  assert.ok(gateAttack, `${kind} attacker did not reach the central gate`);
+});
+
+test("offscreen nomad still recovers from a real movement stall", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", speed: 0,
+    goalX: 20, goalZ: 0, route: [],
+    state: {
+      nomadBandit: true, nomadInvasionBatchId: 1,
+      nomadInvasionMode: "travel", nomadInvasionGoalX: 20,
+      nomadInvasionGoalZ: 0,
+    },
+  }));
+  worker.setSimulationState(1, {
+    offscreenStuckX: 0, offscreenStuckZ: 0, offscreenStuckTimer: 2.5,
+  });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(simulation.stuckDetour);
+  assert.equal(simulation.stuckDetour.goalX, 20);
+});
+
+test("changed nomad orders replace pending paths and survive a foreground handoff", () => {
+  const worker = createWorkerHarness(0, StableMinHeap, 2.1);
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 0,
+    goalX: 100, goalZ: 0, route: [],
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{ minX: 8, maxX: 12, minZ: -2, maxZ: 2 }],
+    },
+    state: {
+      nomadBandit: true, nomadInvasionBatchId: 1,
+      nomadInvasionMode: "travel", nomadInvasionGoalX: 100,
+      nomadInvasionGoalZ: 0,
+    },
+  }));
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  const oldPath = simulation.path;
+  assert.equal(worker.pendingPaths(), 1);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, nomadInvasionGoalX: 100, nomadInvasionGoalZ: 18 }],
+  });
+  worker.tick();
+  assert.equal(worker.pendingPaths(), 1);
+  assert.notStrictEqual(simulation.path, oldPath);
+  assert.equal(simulation.goalZ, 18);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(worker.pendingPaths(), 0);
+  assert.equal(wake.state.nomadInvasionGoalZ, 18);
+  assert.equal(wake.state.goalZ, 18);
+  while (worker.runScheduled()) {}
+  assert.equal(simulation.path.length, 0);
+});
+
+test("offscreen nomad melee resumes its invasion after a central wall defender attacks", () => {
+  const worker = createWorkerHarness();
+  const wallTarget = {
+    index: 9, x: 5, z: 0, groundY: 8, faction: "lord",
+    role: "soldier", alive: true, weaponType: 3, onCentralWall: true,
+  };
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 0,
+    retaliationTargetIndex: wallTarget.index, retaliationTimer: 3,
+    targetIndex: wallTarget.index, aiState: "engage",
+    state: {
+      nomadBandit: true, nomadInvasionBatchId: 1,
+      nomadInvasionMode: "travel", nomadInvasionGoalX: 30,
+      nomadInvasionGoalZ: 0,
+    },
+  }));
+  syncTypedCombatants(worker, [wallTarget]);
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.retaliationTargetIndex, -1);
+  assert.equal(simulation.combatActive, false);
+  assert.equal(simulation.goalX, 30);
+  assert.ok(simulation.x > 0);
+});
+
+test("offscreen nomad switches from invasion combat to central siege and keeps it on wake", () => {
+  const worker = createWorkerHarness(0);
+  const castleTarget = { x: 0, z: -32, attackRadius: 1.4 };
+  worker.dispatch(createSimulation({
+    x: 0, z: -36, goalX: 120, goalZ: -36, route: [{ x: 120, z: -36 }],
+    role: "bandit", faction: "nomad-bandit", centralCastleFaction: "lord",
+    centralSiegeWallExtent: 30, centralGateDoorZ: -30,
+    aiState: "engage", combatActive: true, targetIndex: 9,
+    combatTarget: { index: 9, x: 20, z: -36, faction: "lord", alive: true },
+    state: {
+      nomadBandit: true, nomadInvasionBatchId: 1,
+      nomadInvasionMode: "travel", nomadInvasionGoalX: 120, nomadInvasionGoalZ: -36,
+    },
+  }));
+  worker.dispatch({
+    type: "sync-states",
+    states: [{
+      index: 1, faction: "nomad-bandit", centralCastleFaction: "lord",
+      nomadInvasionBatchId: 1, nomadInvasionMode: "central-siege",
+      nomadInvasionGoalX: 120, nomadInvasionGoalZ: -36,
+      targetCastleId: "central", centralPostCombatOrder: true,
+      combatMode: "attack-castle", castleTarget,
+    }],
+  });
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.combatTarget, null);
+  assert.equal(simulation.aiState, "approach");
+  assert.equal(simulation.route.length, 0);
+  assert.equal(simulation.goalZ, -32);
+
+  let gateAttack = false;
+  for (let tick = 0; tick < 8; tick += 1) {
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    gateAttack ||= update.actions.some((entry) =>
+      entry.structure?.targetCastleId === "central" &&
+      entry.structure?.targetType === "gate"
+    );
+  }
+  assert.ok(simulation.z > -36);
+  assert.ok(gateAttack, "the low-frequency attacker must reach and attack the central gate");
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((entry) => entry.type === "wake-snapshot");
+  assert.equal(wake.state.nomadInvasionMode, "central-siege");
+  assert.equal(wake.state.targetCastleId, "central");
+  assert.equal(wake.state.centralPostCombatOrder, true);
+});
+
+test("offscreen nomad replaces its travel order with an outer castle siege", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    x: 0, z: 0, goalX: 100, goalZ: 0, route: [],
+    role: "bandit", faction: "nomad-bandit", weaponType: 0,
+    state: { nomadBandit: true, nomadInvasionBatchId: 1,
+      nomadInvasionMode: "travel", nomadInvasionGoalX: 100, nomadInvasionGoalZ: 0 },
+  }));
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, banditSiegeRevision: 1, nomadInvasionMode: "castle-siege",
+      targetCastleId: "outer", factionExpedition: false,
+      castleTarget: { x: 10, z: 0, attackRadius: 1.4 } }],
+  });
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.nomadInvasionMode, "castle-siege");
+  assert.equal(simulation.targetCastleId, "outer");
+  assert.equal(simulation.aiState, "approach");
+  let attacked = false;
+  for (let tick = 0; tick < 12; tick += 1) {
+    const update = worker.tick().find((message) => message.type === "updates");
+    attacked ||= update.actions.some((action) => action.structure?.targetCastleId === "outer");
+  }
+  assert.equal(attacked, true);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(wake.state.nomadInvasionMode, "castle-siege");
+  assert.equal(wake.state.banditSiegeRevision, 1);
+});
+
+test("offscreen nomad batch reuses combat paths along the central wall road", () => {
+  const worker = createWorkerHarness(0);
+  const enemy = {
+    index: 99, x: 20, z: -38, groundY: 0, faction: "lord",
+    role: "soldier", alive: true, weaponType: 0,
+  };
+  const orders = [];
+  for (let index = 1; index <= 12; index += 1) {
+    const order = {
+      index, nomadInvasionBatchId: 1, nomadInvasionMode: "travel",
+      nomadInvasionGoalX: 120, nomadInvasionGoalZ: -38,
+      retaliationTargetIndex: enemy.index, retaliationTimer: 3,
+    };
+    orders.push(order);
+    worker.dispatch(createSimulation({
+      index, x: 0, z: -38, goalX: 120, goalZ: -38, route: [], speed: 0.5,
+      role: "bandit", faction: "nomad-bandit", weaponType: index % 2,
+      combatTarget: enemy, targetIndex: enemy.index, combatActive: true,
+      aiState: "engage",
+      navigation: {
+        ...createSimulation().navigation,
+        maxMargin: 48,
+        boxes: [
+          { minX: -32, maxX: 32, minZ: -32, maxZ: -28 },
+          { minX: 4, maxX: 7, minZ: -39, maxZ: -37 },
+        ],
+      },
+      state: { ...order, nomadBandit: true },
+    }));
+  }
+  syncTypedCombatants(worker, [enemy]);
+  for (let tick = 0; tick < 6; tick += 1) {
+    worker.dispatch({ type: "sync-states", states: orders });
+    worker.tick();
+    assert.ok(worker.pathFindCalls() <= 4);
+  }
+  for (const { index } of orders) {
+    const npc = worker.getSimulationState(index);
+    assert.equal(npc.targetIndex, enemy.index);
+    assert.ok(Math.hypot(npc.x, npc.z + 38) > 0);
+  }
+  assert.equal(worker.pathFindCalls(), 0, "an unchanged combat goal should reuse its path");
+
+  enemy.x += 0.5;
+  syncTypedCombatants(worker, [enemy]);
+  worker.tick();
+  assert.equal(worker.pathFindCalls(), 0, "minor target movement should reuse combat paths");
+
+  enemy.x += 3;
+  syncTypedCombatants(worker, [enemy]);
+  worker.tick();
+  assert.ok(worker.pathFindCalls() > 0, "a moved combat target should trigger replanning");
+  for (let tick = 0; tick < 80; tick += 1) {
+    worker.dispatch({ type: "sync-states", states: orders });
+    worker.tick();
+  }
+  for (const { index } of orders) {
+    const npc = worker.getSimulationState(index);
+    assert.ok(npc.x > 8, `nomad ${index} stuck at ${npc.x.toFixed(2)}, ${npc.z.toFixed(2)}`);
+    assert.equal(npc.nomadInvasionMode, "travel");
+  }
+  worker.dispatch({ type: "wake", index: 1 });
+  const snapshot = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(snapshot.state.nomadInvasionBatchId, 1);
+  assert.equal(snapshot.state.nomadInvasionMode, "travel");
+  assert.equal(snapshot.state.targetIndex, enemy.index);
+});
+
+test("offscreen nomad siege batch keeps combat paths as a defender moves slightly", () => {
+  const worker = createWorkerHarness(0);
+  const enemy = {
+    index: 99, x: 20, z: -38, groundY: 0, faction: "lord",
+    role: "soldier", alive: true, weaponType: 0,
+  };
+  const castleTarget = { x: 0, z: -32, attackRadius: 1.4 };
+  const orders = [];
+  for (let index = 1; index <= 12; index += 1) {
+    const order = {
+      index, faction: "nomad-bandit", centralCastleFaction: "lord",
+      targetCastleId: "central", centralPostCombatOrder: true, castleTarget,
+      nomadInvasionBatchId: 1, nomadInvasionMode: "central-siege",
+      nomadInvasionGoalX: 120, nomadInvasionGoalZ: -38,
+      retaliationTargetIndex: enemy.index, retaliationTimer: 3,
+    };
+    orders.push(order);
+    worker.dispatch(createSimulation({
+      index, x: 0, z: -38, goalX: 120, goalZ: -38, route: [], speed: 0.5,
+      role: "bandit", faction: "nomad-bandit", centralCastleFaction: "lord",
+      targetCastleId: "central", centralPostCombatOrder: true, castleTarget,
+      weaponType: index % 2, combatTarget: enemy, targetIndex: enemy.index,
+      combatActive: true, aiState: "engage",
+      navigation: {
+        ...createSimulation().navigation,
+        maxMargin: 48,
+        boxes: [
+          { minX: -32, maxX: 32, minZ: -32, maxZ: -28 },
+          { minX: 4, maxX: 7, minZ: -39, maxZ: -37 },
+        ],
+      },
+      state: { ...order, nomadBandit: true },
+    }));
+  }
+  for (let tick = 0; tick < 12; tick += 1) {
+    enemy.z -= 0.05;
+    syncTypedCombatants(worker, [enemy]);
+    worker.dispatch({ type: "sync-states", states: orders });
+    worker.tick();
+    assert.ok(worker.pathFindCalls() <= 4);
+    if (tick >= 6) {
+      assert.equal(worker.pathFindCalls(), 0, "minor target movement must not replan existing paths");
+    }
+  }
+  for (const { index } of orders) {
+    const npc = worker.getSimulationState(index);
+    assert.equal(npc.targetIndex, enemy.index);
+    assert.ok(
+      Math.hypot(npc.x, npc.z + 38) > 0,
+      `nomad ${index} never moved while its batch pursued the defender`,
+    );
+  }
+  enemy.z -= 4;
+  syncTypedCombatants(worker, [enemy]);
+  worker.tick();
+  assert.ok(worker.pathFindCalls() > 0, "a substantially moved target must trigger replanning");
+  const npc = worker.getSimulationState(1);
+  const waypoint = npc.path[0];
+  assert.ok(waypoint);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{
+      index: 1,
+      navigation: {
+        ...npc.navigation,
+        boxes: [...npc.navigation.boxes, {
+          minX: waypoint.x - 0.5, maxX: waypoint.x + 0.5,
+          minZ: waypoint.z - 0.5, maxZ: waypoint.z + 0.5,
+        }],
+      },
+    }],
+  });
+  assert.equal(npc.path.length, 0, "a newly blocked route must be discarded");
+  worker.tick();
+  assert.ok(worker.pathFindCalls() > 0, "a blocked route must be replanned");
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((entry) => entry.type === "wake-snapshot");
+  assert.equal(wake.state.nomadInvasionMode, "central-siege");
+  assert.equal(wake.state.targetCastleId, "central");
+});
+
+test("offscreen nomad siege batch travels around central walls to the gate", () => {
+  const worker = createWorkerHarness(0);
+  const castleTarget = { x: 0, z: -34, attackRadius: 1.4 };
+  const navigation = createSimulation().navigation;
+  navigation.maxMargin = 48;
+  navigation.boxes = [
+    { minX: -30, maxX: 30, minZ: -30, maxZ: 30 },
+    ...[-30, 30].flatMap((x) =>
+      [-30, 30].map((z) => ({
+        minX: x - 3, maxX: x + 3, minZ: z - 3, maxZ: z + 3,
+      }))),
+  ];
+  const orders = [];
+  for (let index = 1; index <= 6; index += 1) {
+    const order = {
+      index, faction: "nomad-bandit", centralCastleFaction: "lord",
+      targetCastleId: "central", centralPostCombatOrder: true, castleTarget,
+      nomadInvasionBatchId: 1, nomadInvasionMode: "central-siege",
+      nomadInvasionGoalX: 100, nomadInvasionGoalZ: 100,
+    };
+    orders.push(order);
+    worker.dispatch(createSimulation({
+      index, x: 40 + index * 0.25, z: 40, speed: 2,
+      role: "bandit", faction: "nomad-bandit", centralCastleFaction: "lord",
+      targetCastleId: "central", centralPostCombatOrder: true, castleTarget,
+      centralSiegeWallExtent: 30, route: [], navigation,
+      state: { ...order, nomadBandit: true },
+    }));
+  }
+  const attackers = new Set();
+  for (let tick = 0; tick < 180; tick += 1) {
+    worker.dispatch({ type: "sync-states", states: orders });
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    for (const action of update.actions) {
+      if (action.structure?.targetType === "gate") attackers.add(action.actorIndex);
+    }
+  }
+  for (const { index } of orders) {
+    const npc = worker.getSimulationState(index);
+    assert.ok(attackers.has(index), `nomad ${index} stopped at ${npc.x.toFixed(2)}, ${npc.z.toFixed(2)}`);
+  }
+});
+
+for (const mode of ["central-siege", null]) test(`offscreen ${mode ?? "manual"} nomad attackers progress around both walls under pathfinding pressure`, () => {
+  const worker = createWorkerHarness(0);
+  const castleTarget = { x: 0, z: -34, attackRadius: 1.4 };
+  const navigation = {
+    ...createSimulation().navigation,
+    radius: 0.6,
+    maxMargin: 30,
+    boxes: [
+      { minX: -32, maxX: -28, minZ: -30, maxZ: 30 },
+      { minX: 28, maxX: 32, minZ: -30, maxZ: 30 },
+      { minX: -30, maxX: 30, minZ: 28, maxZ: 32 },
+      { minX: -30, maxX: -8, minZ: -32, maxZ: -28 },
+      { minX: 8, maxX: 30, minZ: -32, maxZ: -28 },
+    ],
+    obstacles: [-30, 30].flatMap((x) =>
+      [-30, 30].map((z) => ({ x, z, radius: 4 }))),
+  };
+  const orders = [];
+  for (let index = 1; index <= 12; index += 1) {
+    const side = index % 2 ? -1 : 1;
+    const order = {
+      index, faction: "nomad-bandit", centralCastleFaction: "lord",
+      targetCastleId: "central", centralPostCombatOrder: mode !== null, castleTarget,
+      nomadInvasionBatchId: mode ? 1 : -1, nomadInvasionMode: mode,
+      nomadInvasionGoalX: 100, nomadInvasionGoalZ: 100,
+      navigationDoorRectangles: [], dynamicLineOfSightBoxes: [],
+    };
+    orders.push(order);
+    worker.dispatch(createSimulation({
+      index, x: side * 34, z: 15 + Math.floor((index - 1) / 2) * 2,
+      speed: 2, role: "bandit", faction: "nomad-bandit",
+      centralCastleFaction: "lord", targetCastleId: "central",
+      centralPostCombatOrder: mode !== null, castleTarget, centralSiegeWallExtent: 30,
+      route: [], navigation, state: {
+        ...order, nomadBandit: true, mount: createNomadMountState(),
+      },
+    }));
+  }
+  for (let index = 20; index < 32; index += 1) {
+    worker.dispatch(createSimulation({
+      index, x: 100, z: index * 2, speed: 0, route: [],
+      faction: "nomad-bandit", targetCastleId: "other",
+      castleTarget: { x: 120, z: index * 2, attackRadius: 0 },
+    }));
+  }
+  const attackers = new Set();
+  let deferredTicks = 0;
+  for (let tick = 0; tick < 50; tick += 1) {
+    for (let index = 20; index < 32; index += 1) {
+      worker.setSimulationState(index, { path: [], pathGoalKey: "" });
+    }
+    worker.dispatch({ type: "sync-states", states: orders });
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    for (const { index } of orders) {
+      if (worker.getSimulationState(index).nomadSiegeWaitingForPath) deferredTicks += 1;
+    }
+    for (const action of update.actions) {
+      if (action.structure?.targetType === "gate") attackers.add(action.actorIndex);
+    }
+  }
+  for (const { index } of orders) {
+    const npc = worker.getSimulationState(index);
+    assert.ok(
+      attackers.has(index),
+      `nomad ${index} stopped at ${npc.x.toFixed(2)}, ${npc.z.toFixed(2)}; goal ${npc.goalX.toFixed(2)}, ${npc.goalZ.toFixed(2)}`,
+    );
+  }
+  assert.ok(deferredTicks > 0, "the test must exercise the exhausted path budget");
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((entry) => entry.type === "wake-snapshot");
+  assert.equal(wake.state.nomadBandit, true);
+  assert.equal(wake.state.targetCastleId, "central");
+  assert.equal(wake.state.nomadInvasionBatchId, mode ? 1 : -1);
+  assert.equal(wake.state.nomadInvasionMode, mode);
+  assert.ok(wake.state.mount);
+});
+
+test("offscreen nomad siege retries after an impassable obstacle is removed", () => {
+  const worker = createWorkerHarness(0);
+  const castleTarget = { x: 0, z: -34, attackRadius: 1.4 };
+  const navigation = {
+    ...createSimulation().navigation,
+    maxMargin: 12,
+    boxes: [{ minX: -100, maxX: 100, minZ: -37.5, maxZ: -36.5 }],
+  };
+  worker.dispatch(createSimulation({
+    x: 0, z: -40, speed: 2, role: "bandit", faction: "nomad-bandit",
+    centralCastleFaction: "lord", targetCastleId: "central",
+    centralPostCombatOrder: true, castleTarget, centralSiegeWallExtent: 30,
+    route: [], navigation,
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      nomadInvasionBatchId: 1, nomadInvasionMode: "central-siege",
+    },
+  }));
+  for (let tick = 0; tick < 8; tick += 1) worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(Math.abs(simulation.x) < 4, "failed paths must not turn into endless sideways movement");
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, navigation: { ...navigation, boxes: [] } }],
+  });
+  let gateAttack = false;
+  for (let tick = 0; tick < 16; tick += 1) {
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    gateAttack ||= update.actions.some((action) => action.structure?.targetType === "gate");
+  }
+  assert.ok(gateAttack, "the attacker must resume when the obstruction is removed");
+});
+
+test("central attackers do not walk away from the gate while waiting to retry a failed path", () => {
+  const worker = createWorkerHarness(0);
+  const castleTarget = { x: 0, z: -34, attackRadius: 1.4 };
+  worker.dispatch(createSimulation({
+    x: 58, z: -6, route: [], targetCastleId: "central",
+    faction: "enemy", centralCastleFaction: "lord", castleTarget,
+    centralSiegeWallExtent: 30,
+    navigation: {
+      ...createSimulation().navigation,
+      maxNodes: 1,
+      boxes: [{ minX: 45, maxX: 50, minZ: -100, maxZ: 100 }],
+    },
+  }));
+  worker.setSimulationState(1, {
+    goalX: 38, goalZ: -38, path: [], pathGoalKey: "38.0:-38.0",
+    pathReplanRemaining: 2,
+  });
+  for (let tick = 0; tick < 3; tick += 1) worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.x, 58);
+  assert.equal(simulation.z, -6);
+  worker.dispatch({
+    type: "sync-states",
+    states: [{ index: 1, navigation: { ...simulation.navigation, boxes: [] } }],
+  });
+  let gateAttack = false;
+  for (let tick = 0; tick < 80 && !gateAttack; tick += 1) {
+    const update = worker.tick().find((entry) => entry.type === "updates");
+    gateAttack = update.actions.some((action) => action.structure?.targetType === "gate");
+  }
+  assert.ok(gateAttack, "the attacker must resume when the obstruction is removed");
+});
+
+for (const kind of ["manual", "nomad"]) test(`central ${kind} attacker keeps its route after crossing multiple waypoints around an obstacle`, () => {
+  const worker = createWorkerHarness(0);
+  const castleTarget = { x: 0, z: -34, attackRadius: 1.4 };
+  worker.dispatch(createSimulation({
+    x: 40, z: 0,
+    speed: kind === "nomad" ? 8.2 : 8.2 / getNPCSpeedMultiplier({ aiState: "approach" }),
+    route: [], targetCastleId: "central",
+    role: "bandit", faction: "enemy", centralCastleFaction: "lord",
+    castleTarget, centralSiegeWallExtent: 30,
+    state: kind === "nomad"
+      ? { nomadBandit: true, mount: createNomadMountState() }
+      : {},
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{ minX: 38.8, maxX: 39.2, minZ: -1.8, maxZ: -1.4 }],
+    },
+  }));
+  worker.setSimulationState(1, {
+    goalX: 38, goalZ: -38, pathGoalKey: "38.0:-38.0",
+    path: [
+      { x: 40, z: -0.8 },
+      { x: 38, z: -0.8 },
+      { x: 38, z: -2.4 },
+      { x: 38, z: -38 },
+    ],
+  });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(
+    simulation.x < 38.1 && simulation.z < -2.4,
+    `attacker stopped at ${simulation.x}, ${simulation.z}`,
+  );
+  assert.ok(simulation.path.length > 0, "a completed corner must not invalidate the remaining route");
+  assert.equal(simulation.moving, true);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((entry) => entry.type === "wake-snapshot");
+  assert.equal(wake.state.targetCastleId, "central");
+  assert.equal(wake.x, simulation.x);
+  assert.equal(wake.z, simulation.z);
+  assert.ok(wake.pathBuffer.byteLength > 0);
+});
+
+test("central attackers do not cross a blocked next path segment", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({
+    x: 40, z: 0, speed: 8.2, route: [], targetCastleId: "central",
+    faction: "enemy", centralCastleFaction: "lord",
+    castleTarget: { x: 0, z: -34, attackRadius: 1.4 },
+    centralSiegeWallExtent: 30,
+    navigation: {
+      ...createSimulation().navigation,
+      boxes: [{ minX: 37.5, maxX: 38.5, minZ: -2, maxZ: -1.5 }],
+    },
+  }));
+  worker.setSimulationState(1, {
+    goalX: 38, goalZ: -38, pathGoalKey: "38.0:-38.0",
+    path: [{ x: 38, z: -0.8 }, { x: 38, z: -3 }, { x: 38, z: -38 }],
+  });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(simulation.z >= -1.2, "movement must stop before the obstacle");
+  for (let tick = 0; tick < 10 && simulation.z > -2.5; tick += 1) {
+    const previousX = simulation.x;
+    const previousZ = simulation.z;
+    worker.tick();
+    assert.ok(worker.isSegmentWalkable(
+      simulation.navigation, previousX, previousZ, simulation.x, simulation.z,
+    ));
+  }
+  assert.ok(simulation.z < -2.5, "the attacker must find a safe route around the obstacle");
+});
+
+test("offscreen nomad replans its combat route when a new obstacle appears", () => {
+  const worker = createWorkerHarness(0);
+  const enemy = {
+    index: 99, x: 20, z: -38, groundY: 0, faction: "lord",
+    role: "soldier", alive: true, weaponType: 0,
+  };
+  const navigation = {
+    ...createSimulation().navigation,
+    maxMargin: 48,
+    boxes: [{ minX: -32, maxX: 32, minZ: -32, maxZ: -28 }],
+  };
+  worker.dispatch(createSimulation({
+    x: 0, z: -38, goalX: 100, goalZ: -38, route: [], speed: 2,
+    role: "bandit", faction: "nomad-bandit", weaponType: 0,
+    combatTarget: enemy, targetIndex: enemy.index, combatActive: true,
+    aiState: "engage", navigation,
+    state: {
+      nomadBandit: true, nomadInvasionBatchId: 1, nomadInvasionMode: "travel",
+      nomadInvasionGoalX: 100, nomadInvasionGoalZ: -38,
+    },
+  }));
+  syncTypedCombatants(worker, [enemy]);
+  worker.tick();
+  worker.dispatch({
+    type: "sync-states",
+    states: [{
+      index: 1,
+      navigation: {
+        ...navigation,
+        boxes: [
+          ...navigation.boxes,
+          { minX: 4, maxX: 7, minZ: -39, maxZ: -37 },
+        ],
+      },
+    }],
+  });
+  worker.tick();
+  assert.ok(worker.pathFindCalls() > 0);
+  for (let tick = 0; tick < 15; tick += 1) worker.tick();
+  assert.ok(worker.getSimulationState(1).x > 7);
+});
+
+test("offscreen nomad archer keeps its combat path against a central wall defender", () => {
+  const worker = createWorkerHarness();
+  const wallTarget = {
+    index: 9, x: 0, z: 0, groundY: 8, faction: "lord",
+    role: "soldier", alive: true, weaponType: 3, onCentralWall: true,
+  };
+  worker.dispatch(createSimulation({
+    x: 20, role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: wallTarget, targetIndex: wallTarget.index, aiState: "engage",
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      nomadInvasionBatchId: 1, nomadInvasionMode: "travel",
+      nomadInvasionGoalX: 50, nomadInvasionGoalZ: 0,
+    },
+  }));
+  syncTypedCombatants(worker, [wallTarget]);
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.nomadOrbitActive, true);
+  assert.equal(simulation.targetIndex, wallTarget.index);
+  simulation.pathReplanRemaining = 10;
+  worker.tick();
+  assert.equal(simulation.targetIndex, wallTarget.index);
+  assert.equal(simulation.moving, true);
+  assert.ok(simulation.pathReplanRemaining > 8);
+
+  worker.dispatch({ type: "wake", index: 1 });
+  const snapshot = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(snapshot.state.nomadOrbitTargetIndex, wallTarget.index);
+  assert.equal(snapshot.state.nomadInvasionMode, "travel");
+  const resumed = createWorkerHarness();
+  resumed.dispatch(createSimulation({
+    x: snapshot.x, z: snapshot.z, role: "bandit", faction: "nomad-bandit",
+    weaponType: 3, primaryWeaponType: 3, rangedVisionRange: 40,
+    state: snapshot.state,
+  }));
+  syncTypedCombatants(resumed, [wallTarget]);
+  resumed.tick();
+  const resumedSimulation = resumed.getSimulationState(1);
+  assert.equal(resumedSimulation.targetIndex, wallTarget.index);
+  assert.equal(resumedSimulation.moving, true);
+
+  wallTarget.alive = false;
+  syncTypedCombatants(resumed, [wallTarget]);
+  resumed.tick();
+  assert.equal(resumedSimulation.combatActive, false);
+  assert.equal(resumedSimulation.aiState, "nomad-invasion-travel");
+  assert.equal(resumedSimulation.goalX, 50);
 });
 
 test("ground melee garrison cannot target outlying wall soldiers", () => {
@@ -5335,8 +7969,8 @@ test("offscreen worker replans when a new obstacle blocks the current path", () 
     messages.push(worker.tick().find((entry) => entry.type === "updates"));
   }
   const latest = messages.at(-1).updates[0];
-  assert.ok(latest.x > 0);
-  assert.ok(Math.abs(latest.z) > 1);
+  assert.ok(latest.x > 7);
+  assert.ok(messages.some((message) => Math.abs(message.updates[0].z) > 1));
   assert.ok(latest.path.length > 0 || latest.x >= 9);
 });
 
@@ -7344,8 +9978,8 @@ test("outlying wall patrol clamps low-frequency movement to the wall corridor", 
 
   const message = worker.tick().find((entry) => entry.type === "updates");
   const update = message.updates[0];
-  assert.ok(update.x >= 98.5);
-  assert.ok(update.x <= 101.5);
+  assert.ok(update.x >= 99.2);
+  assert.ok(update.x <= 100.8);
   assert.equal(update.groundY, 11);
 });
 
@@ -7375,6 +10009,7 @@ test("central wall patrol cannot cross a tower outside its passage", () => {
       }],
     },
   });
+
   worker.dispatch(simulation);
 
   const update = worker.tick()
@@ -7386,6 +10021,57 @@ test("central wall patrol cannot cross a tower outside its passage", () => {
   assert.equal(update.moving, false);
 });
 
+test("central wall worker detours around a blocker and continues the unchanged patrol route", () => {
+    const worker = createWorkerHarness();
+    const route = [{ x: 8, z: -30 }, { x: 30, z: -30 }];
+    worker.dispatch(createSimulation({
+      x: -8, z: -30, goalX: 8, goalZ: -30, route, routeIndex: 0,
+      loopRoute: true, wallPatrolMode: true, weaponType: 2,
+      wallSide: 0, groundY: 7, groundLockedY: 7, centralWallExtent: 30,
+      navigation: {
+        ...createSimulation().navigation,
+        centralWall: { extent: 30, halfWidth: 3, groundY: 7, towerRadius: 4, towers: [] },
+        boxes: [{ minX: -1, maxX: 1, minZ: -31, maxZ: -29, minY: 7, maxY: 9 }],
+      },
+    }));
+    let update;
+    let detoured = false;
+    for (let tick = 0; tick < 30; tick++) {
+      update = worker.tick().find(message => message.type === "updates").updates[0];
+      detoured ||= Math.abs(update.z + 30) >= 1.5;
+      assert.equal(update.groundY, 7);
+      assert.ok(isCentralWallNavigationPosition(
+        { extent: 30, halfWidth: 3, towerRadius: 4, towers: [] }, update.x, update.z,
+      ));
+    }
+    assert.equal(detoured, true);
+    assert.ok(update.x > 8);
+    assert.equal(update.routeIndex, 1);
+  });
+
+  test("central wall worker escapes an embedded start without changing height or patrol target", () => {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      x: 0, z: -30, goalX: 8, goalZ: -30, route: [{ x: 8, z: -30 }],
+      routeIndex: 0, loopRoute: true, wallPatrolMode: true, weaponType: 2,
+      wallSide: 0, groundY: 7, groundLockedY: 7, centralWallExtent: 30,
+      isCentralDefender: true,
+      navigation: {
+        ...createSimulation().navigation,
+        centralWall: { extent: 30, halfWidth: 3, groundY: 7, towerRadius: 4, towers: [] },
+        boxes: [{ minX: -1, maxX: 1, minZ: -31, maxZ: -29, minY: 7, maxY: 9 }],
+      },
+    }));
+    let update;
+    for (let tick = 0; tick < 64; tick++) {
+      update = worker.tick().find(message => message.type === "updates").updates[0];
+    }
+    assert.ok(update.x > 1);
+    assert.equal(update.groundY, 7);
+    assert.equal(update.goalX, 8);
+    assert.equal(update.goalZ, -30);
+    assert.equal(update.routeIndex, 0);
+  });
 test("offscreen worker recovers missing wall patrol route indices", () => {
   const worker = createWorkerHarness();
   worker.dispatch(createSimulation({
@@ -8825,6 +11511,7 @@ test("offscreen confirmed shots reset the aim-stall timer without accepting stal
   const context = {
     action, attacker: { x: 0, z: 0, groundY: 0, alive: true, renderActive: false },
     target, npcOffscreenWorker: { postMessage: (message) => worker.dispatch(message) },
+    getNomadRiderHeightOffset, isNomadProjectileSnapshotCurrent,
     areArmedEnemies: () => true, hasRangedLineOfSight: () => context.clear,
     hasClearProjectileTrajectory: () => true, getDynamicGateLineOfSightBoxes: () => [],
     getNPCAttackRange: () => 40, getNPCProjectileAim: () => ({}),
@@ -8838,6 +11525,18 @@ test("offscreen confirmed shots reset the aim-stall timer without accepting stal
   runInNewContext(consume, context);
   assert.equal(worker.getSimulationState(1).rangedAimStallTimer, 2);
   context.clear = true;
+  context.attacker.nomadBandit = true;
+  context.attacker.mount = { revision: 1 };
+  action.actorMountRevision = 0;
+  runInNewContext(consume, context);
+  assert.equal(worker.getSimulationState(1).rangedAimStallTimer, 2);
+  context.attacker.mount.revision = 0;
+  target.nomadBandit = true;
+  target.mount = { revision: 1 };
+  action.targetMountRevision = 0;
+  runInNewContext(consume, context);
+  assert.equal(worker.getSimulationState(1).rangedAimStallTimer, 2);
+  target.mount.revision = 0;
   runInNewContext(consume, context);
   assert.equal(worker.getSimulationState(1).rangedAimStallTimer, 0);
   worker.dispatch({ type: "wake", index: 1 });
@@ -8868,6 +11567,7 @@ test("main-thread offscreen shot validation ignores gate intersections at the en
       action: { projectile: {}, lowFrequencyRangedDefenderShot: false },
       attacker: { x: 0, z: 0, groundY: 0, alive: true, renderActive: false },
       target: { x: 0, z: 10, groundY: 7, alive: true, homeCastleId: "outer", garrisonLevel: "wall" },
+      getNomadRiderHeightOffset, isNomadProjectileSnapshotCurrent,
       areArmedEnemies: () => true, hasRangedLineOfSight: () => true,
       hasClearProjectileTrajectory: () => true, isOutlyingWallGarrison: (npc) => npc.garrisonLevel === "wall",
       getDynamicGateLineOfSightBoxes: () => [{ castleId, minX: -1, maxX: 1, minY: 0, maxY: 10, minZ, maxZ }],
@@ -9062,6 +11762,302 @@ test("blocked-shot timer survives Worker wake and the next sleep handoff", () =>
   assert.equal(simulation.goalX, 30);
 });
 
+test("offscreen mounted nomad archer retreats and completes it after handoff", () => {
+  const target = {
+    index: 9, x: 0, z: 6, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const initial = createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: { nomadBandit: true, mount: createNomadMountState() },
+  });
+  const first = createWorkerHarness();
+  first.dispatch(initial);
+  syncTypedCombatants(first, [target]);
+  first.tick();
+  const moving = first.getSimulationState(1);
+  assert.equal(moving.nomadRetreatActive, true);
+  assert.ok(Math.hypot(moving.x - target.x, moving.z - target.z) > 6);
+  assert.equal(moving.weaponType, 3);
+  first.dispatch({ type: "wake", index: 1 });
+  const snapshot = first.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(snapshot.state.nomadRetreatActive, true);
+  assert.equal(snapshot.state.rangedFiringTargetIndex, target.index);
+  const mainSource = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
+  const start = mainSource.indexOf("function applyNPCOffscreenState(");
+  const applyState = mainSource.slice(start, mainSource.indexOf("function ", start + 10));
+  const mainNPC = { alive: true, nomadBandit: true, mount: createNomadMountState() };
+  runInNewContext(`${applyState}\napplyNPCOffscreenState(npc, state);`, {
+    npc: mainNPC, state: snapshot.state,
+    applyNomadMountWorkerState: () => {},
+  });
+  assert.equal(mainNPC.nomadRetreatActive, true);
+  assert.equal(mainNPC.nomadRetreatRetry, snapshot.state.nomadRetreatRetry);
+  const second = createWorkerHarness();
+  second.dispatch({ ...initial, x: snapshot.x, z: snapshot.z, state: mainNPC });
+  syncTypedCombatants(second, [target]);
+  const previousDistance = Math.hypot(snapshot.x - target.x, snapshot.z - target.z);
+  second.tick();
+  const resumed = second.getSimulationState(1);
+  assert.ok(Math.hypot(resumed.x - target.x, resumed.z - target.z) >= previousDistance);
+  assert.equal(resumed.nomadRetreatActive, false);
+  assert.equal(resumed.weaponType, 3);
+  let action;
+  for (let tick = 0; tick < 5 && !action; tick += 1) {
+    const update = second.tick().find((message) => message.type === "updates");
+    action = update.actions.find((entry) => entry.targetIndex === target.index);
+  }
+  assert.ok(action);
+});
+
+test("worker continues a visible nomad archer's unfinished retreat", () => {
+  const target = {
+    index: 9, x: 0, z: 6, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      nomadRetreatActive: true, nomadRetreatRetry: 1,
+      rangedFiringActive: true, rangedFiringTargetIndex: target.index,
+      rangedFiringX: 0, rangedFiringZ: -12, rangedFiringElapsed: 0.2,
+    },
+  }));
+  syncTypedCombatants(worker, [target]);
+  worker.tick();
+  const resumed = worker.getSimulationState(1);
+  assert.ok(resumed.z < 0);
+  assert.equal(resumed.nomadRetreatActive, true);
+  assert.equal(resumed.rangedFiringTargetIndex, target.index);
+});
+
+test("offscreen mounted nomad fires while its retreat continues", () => {
+  const target = {
+    index: 9, x: 0, z: 6, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      nomadRetreatActive: true, nomadRetreatRetry: 1,
+      rangedFiringActive: true, rangedFiringTargetIndex: target.index,
+      rangedFiringX: 0, rangedFiringZ: -12, rangedFiringElapsed: 0.2,
+    },
+  }));
+  syncTypedCombatants(worker, [target]);
+  const messages = worker.tick();
+  const resumed = worker.getSimulationState(1);
+  const update = messages.find((message) => message.type === "updates");
+  assert.ok(resumed.z < 0);
+  assert.equal(resumed.moving, true);
+  assert.ok(update.actions.some((action) => action.targetIndex === target.index && action.projectile));
+});
+
+test("offscreen mounted nomad continues moving while firing repeatedly in pursuit", () => {
+  const target = {
+    index: 9, x: 30, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: { nomadBandit: true, mount: createNomadMountState() },
+  }));
+  let shots = 0;
+  for (let tick = 0; tick < 5; tick += 1) {
+    syncTypedCombatants(worker, [target]);
+    const update = worker.tick().find((message) => message.type === "updates");
+    const simulation = worker.getSimulationState(1);
+    assert.equal(simulation.moving, true);
+    shots += update.actions.filter((action) => action.targetIndex === target.index && action.projectile).length;
+    target.x += 5;
+  }
+  assert.equal(shots, 2);
+});
+
+test("offscreen mounted archer circles and fires, retaining orbit on handoff", () => {
+  const target = {
+    index: 9, x: 0, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const initial = createSimulation({
+    x: 12, z: 0, role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: { nomadBandit: true, mount: createNomadMountState() },
+  });
+  const worker = createWorkerHarness();
+  worker.dispatch(initial);
+  let angularTravel = 0;
+  let shots = 0;
+  for (let tick = 0; tick < 32; tick += 1) {
+    const current = worker.getSimulationState(1);
+    const previousAngle = Math.atan2(current.z, current.x);
+    syncTypedCombatants(worker, [target]);
+    const update = worker.tick().find((message) => message.type === "updates");
+    const next = worker.getSimulationState(1);
+    const angleDelta = Math.atan2(next.z, next.x) - previousAngle;
+    angularTravel += Math.atan2(Math.sin(angleDelta), Math.cos(angleDelta));
+    const fired = update.actions.filter((action) => action.targetIndex === target.index && action.projectile);
+    if (fired.length) assert.equal(next.moving, true);
+    shots += fired.length;
+  }
+  assert.ok(Math.abs(angularTravel) > 2 * Math.PI);
+  assert.ok(shots >= 4);
+  worker.dispatch({ type: "wake", index: 1 });
+  const snapshot = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(snapshot.state.nomadOrbitActive, true);
+  assert.equal(snapshot.state.nomadOrbitTargetIndex, target.index);
+  const resumed = createWorkerHarness();
+  resumed.dispatch({ ...initial, x: snapshot.x, z: snapshot.z, state: snapshot.state });
+  syncTypedCombatants(resumed, [target]);
+  resumed.tick();
+  const simulation = resumed.getSimulationState(1);
+  assert.equal(simulation.nomadOrbitSide, snapshot.state.nomadOrbitSide);
+  assert.equal(simulation.moving, true);
+});
+
+test("offscreen mounted archer waits without firing when blocked and resumes after clearance", () => {
+  const target = {
+    index: 9, x: 0, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const initial = createSimulation({
+    x: 12, z: 0, role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: { nomadBandit: true, mount: createNomadMountState() },
+  });
+  initial.navigation.boxes.push({
+    sceneObjectId: "orbit-blocker", minX: -20, maxX: 20,
+    minY: 0, maxY: 4, minZ: -20, maxZ: 20,
+  });
+  const worker = createWorkerHarness();
+  worker.dispatch(initial);
+  for (let tick = 0; tick < 7; tick += 1) {
+    syncTypedCombatants(worker, [target]);
+    const update = worker.tick().find((message) => message.type === "updates");
+    assert.equal(worker.getSimulationState(1).moving, false);
+    assert.equal(update.actions.length, 0);
+  }
+  worker.dispatch({ type: "remove-scene-obstacle", id: "orbit-blocker" });
+  let update;
+  for (let tick = 0; tick < 3 && !worker.getSimulationState(1).moving; tick += 1) {
+    syncTypedCombatants(worker, [target]);
+    update = worker.tick().find((message) => message.type === "updates");
+  }
+  assert.equal(worker.getSimulationState(1).moving, true);
+  assert.ok(update.actions.some((action) => action.targetIndex === target.index));
+});
+
+test("offscreen mounted nomad keeps pursuing and firing inside a besieged city", () => {
+  const target = {
+    index: 9, x: 30, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    targetCastleId: "central", enteredCity: true,
+    state: { nomadBandit: true, mount: createNomadMountState() },
+  }));
+  syncTypedCombatants(worker, [target]);
+  const update = worker.tick().find((message) => message.type === "updates");
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.moving, true);
+  assert.ok(simulation.x > 0);
+  assert.ok(update.actions.some((action) => action.targetIndex === target.index && action.projectile));
+});
+
+test("worker resolves an unfinished mounted shot once after visibility handoff", () => {
+  const target = {
+    index: 9, x: 25, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    actionCooldown: 1.5,
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      attackTimer: 0.4, attackResolved: false, attackTargetIndex: target.index,
+    },
+  }));
+  syncTypedCombatants(worker, [target]);
+  const first = worker.tick().find((message) => message.type === "updates");
+  assert.equal(first.actions.filter((action) => action.targetIndex === target.index).length, 1);
+  assert.equal(worker.getSimulationState(1).attackResolved, true);
+  const second = worker.tick().find((message) => message.type === "updates");
+  assert.equal(second.actions.length, 0);
+  worker.dispatch({ type: "wake", index: 1 });
+  const wake = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(wake.state.attackResolved, true);
+});
+
+test("worker cancels an unfinished mounted shot when its target is gone", () => {
+  const target = {
+    index: 9, x: 25, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    actionCooldown: 1.5,
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      attackTimer: 0.4, attackResolved: false, attackTargetIndex: target.index,
+    },
+  }));
+  syncTypedCombatants(worker, []);
+  const update = worker.tick().find((message) => message.type === "updates");
+  assert.equal(update.actions.length, 0);
+  assert.equal(worker.getSimulationState(1).attackResolved, true);
+});
+
+test("waking before an unfinished mounted shot preserves it for the main thread", () => {
+  const target = {
+    index: 9, x: 25, z: 0, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    actionCooldown: 1.5,
+    state: {
+      nomadBandit: true, mount: createNomadMountState(),
+      attackTimer: 0.4, attackResolved: false, attackTargetIndex: target.index,
+    },
+  }));
+  syncTypedCombatants(worker, [target]);
+  worker.dispatch({ type: "wake", index: 1 });
+  const messages = worker.tick();
+  const wake = messages.find((message) => message.type === "wake-snapshot");
+  assert.ok(Math.abs(wake.state.attackTimer - 0.4) < 1e-6);
+  assert.equal(wake.state.attackResolved, false);
+  assert.equal(wake.state.attackTargetIndex, target.index);
+  assert.equal(messages.find((message) => message.type === "updates")?.actions.length ?? 0, 0);
+});
+
 test("blocked offscreen shooter finds an angle, survives handoff, and fires", () => {
   const target = {
     index: 9, x: 0, z: 10, groundY: 0,
@@ -9107,6 +12103,52 @@ test("blocked offscreen shooter finds an angle, survives handoff, and fires", ()
   }
   assert.ok(action);
   assert.notEqual(second.getSimulationState(1).x, 0);
+});
+
+test("blocked mounted nomad finds a firing angle and preserves it across handoff", () => {
+  const target = {
+    index: 9, x: 0, z: 15, groundY: 0,
+    faction: "lord", role: "soldier", alive: true, weaponType: 0,
+  };
+  const initial = createSimulation({
+    role: "bandit", faction: "nomad-bandit", weaponType: 3,
+    primaryWeaponType: 3, rangedVisionRange: 40, combatActive: true,
+    combatTarget: target, targetIndex: target.index, aiState: "engage",
+    state: { nomadBandit: true, mount: createNomadMountState() },
+    dynamicLineOfSightBoxes: [{
+      minX: -2, maxX: 2, minY: 0, maxY: 5, minZ: 5, maxZ: 8,
+    }],
+  });
+  const worker = createWorkerHarness();
+  worker.dispatch(initial);
+  syncTypedCombatants(worker, [target]);
+  worker.tick();
+  worker.tick();
+  const moving = worker.getSimulationState(1);
+  assert.equal(moving.rangedFiringActive, true);
+  assert.equal(moving.rangedFiringTargetIndex, target.index);
+  worker.dispatch({ type: "wake", index: 1 });
+  const snapshot = worker.tick().find((message) => message.type === "wake-snapshot");
+  assert.equal(snapshot.state.rangedFiringActive, true);
+  const mainSource = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
+  const start = mainSource.indexOf("function applyNPCOffscreenState(");
+  const applyState = mainSource.slice(start, mainSource.indexOf("function ", start + 10));
+  const mainNPC = { alive: true, mount: createNomadMountState() };
+  runInNewContext(`${applyState}\napplyNPCOffscreenState(npc, state);`, {
+    npc: mainNPC, state: snapshot.state, applyNomadMountWorkerState: () => {},
+  });
+  assert.equal(mainNPC.rangedFiringActive, true);
+  assert.equal(mainNPC.rangedFiringTargetIndex, target.index);
+  const resumed = createWorkerHarness();
+  resumed.dispatch({ ...initial, x: snapshot.x, z: snapshot.z, state: mainNPC });
+  syncTypedCombatants(resumed, [target]);
+  let action;
+  for (let tick = 0; tick < 15 && !action; tick += 1) {
+    const update = resumed.tick().find((message) => message.type === "updates");
+    action = update.actions.find((entry) => entry.targetIndex === target.index);
+  }
+  assert.ok(action);
+  assert.notEqual(resumed.getSimulationState(1).x, 0);
 });
 
 test("ground shooter retains an engaged target across a walkable height difference", () => {
@@ -9538,6 +12580,38 @@ test("entered ranged attacker continues toward the hall while a target is suppre
   assert.equal(simulation.rangedAdvanceUntilClear, true);
   assert.equal(simulation.goalX, 20);
   assert.ok(simulation.x > 0);
+});
+
+test("allied offscreen bandits do not start a post-combat central siege", () => {
+  for (const [faction, centralCastleFaction] of [
+    ["nomad-bandit", "bandit"],
+    ["bandit", "nomad-bandit"],
+  ]) {
+    const worker = createWorkerHarness();
+    worker.dispatch(createSimulation({
+      role: "bandit", faction, centralCastleFaction,
+      x: 35, z: -40, groundY: 0, centralSiegeWallExtent: 30,
+      centralPostCombatPending: true, aiState: "engage",
+      centralSiegeTarget: { x: 0, z: -32, attackRadius: 1.4 },
+    }));
+    worker.tick();
+    const simulation = worker.getSimulationState(1);
+    assert.notEqual(simulation.targetCastleId, "central");
+    assert.notEqual(simulation.centralPostCombatOrder, true);
+  }
+});
+
+test("offscreen allies do not damage a central castle from a stale siege order", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    role: "bandit", faction: "nomad-bandit", centralCastleFaction: "bandit",
+    x: 0, z: -30, groundY: 0, targetCastleId: "central",
+    aiState: "approach", actionCooldown: 0, speed: 0,
+    castleTarget: { x: 0, z: -30, attackRadius: 2 },
+  }));
+  const update = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(update.actions.some((entry) => entry.structure), false);
+  assert.equal(worker.getSimulationState(1).targetCastleId, null);
 });
 
 test("post-combat central siege survives sync and engages exterior ground enemies", () => {

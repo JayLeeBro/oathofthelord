@@ -17,11 +17,23 @@ function nextDelay(random) {
   return 180 + randomUnit(random) * 420;
 }
 
+function startVillageRaid(camp, chooseTarget) {
+  const target = chooseTarget();
+  if (!target || target.kind !== "village") {
+    throw new Error("Bandit camp raid requires a village target.");
+  }
+  camp.target = target;
+  camp.phase = "raid";
+  camp.raidElapsed = 0;
+  return BANDIT_CAMP_EVENT.RAID_STARTED;
+}
+
 export function createBanditCampSchedule(random) {
   return {
     desiredMembers: 3 + Math.floor(randomUnit(random) * 4),
     phase: "camp",
     initialRaidPending: true,
+    startupRaidPending: false,
     nextRaidCheck: nextDelay(random),
     nextReinforcement: nextDelay(random),
     raidElapsed: 0,
@@ -44,6 +56,15 @@ export function advanceBanditCampSchedule(camp, delta, status, random, chooseTar
 
   if (camp.phase === "camp") {
     if (
+      (camp.startupRaidPending || status.villageZoneEntered) &&
+      status.initialMembersSpawned &&
+      status.livingMembers > 0
+    ) {
+      camp.nextRaidCheck = nextDelay(random);
+      camp.initialRaidPending = false;
+      camp.startupRaidPending = false;
+      events |= startVillageRaid(camp, chooseTarget);
+    } else if (
       !camp.initialRaidPending ||
       (status.initialMembersSpawned && status.livingMembers > 0)
     ) {
@@ -53,14 +74,7 @@ export function advanceBanditCampSchedule(camp, delta, status, random, chooseTar
         camp.initialRaidPending = false;
         const chance = 0.1 + randomUnit(random) * 0.4;
         if (status.livingMembers > 0 && randomUnit(random) < chance) {
-          const target = chooseTarget();
-          if (!target || target.kind !== "village") {
-            throw new Error("Bandit camp raid requires a village target.");
-          }
-          camp.target = target;
-          camp.phase = "raid";
-          camp.raidElapsed = 0;
-          events |= BANDIT_CAMP_EVENT.RAID_STARTED;
+          events |= startVillageRaid(camp, chooseTarget);
         }
       }
     }
@@ -70,10 +84,7 @@ export function advanceBanditCampSchedule(camp, delta, status, random, chooseTar
       events |= BANDIT_CAMP_EVENT.RAID_ENDED;
     } else {
       camp.raidElapsed += delta;
-      if (
-        status.livingRaiders === 0 ||
-        camp.raidElapsed >= 600
-      ) {
+      if (status.livingRaiders === 0) {
         camp.phase = "return";
         events |= BANDIT_CAMP_EVENT.RAID_ENDED;
       }

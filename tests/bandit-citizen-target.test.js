@@ -11,6 +11,15 @@ test("hostile bandits target living citizens regardless of camp order or locatio
   for (const mode of ["village-raid", "camp", "return", "castle-raid", null]) {
     assert.equal(isBanditCitizenTarget({ ...raider, banditCampMode: mode }, { ...villager, x: 1000 }), true);
   }
+  const nomad = {
+    role: "bandit",
+    faction: "nomad-bandit",
+    nomadInvasionBatchId: 1,
+    nomadInvasionMode: "travel",
+  };
+  for (const mode of ["travel", "wait", "raid", null]) {
+    assert.equal(isBanditCitizenTarget({ ...nomad, nomadInvasionMode: mode }, villager), true);
+  }
   assert.equal(isBanditCitizenTarget({ ...raider, role: "soldier" }, villager), false);
   assert.equal(isBanditCitizenTarget({ ...raider, faction: "lord" }, villager), false);
   assert.equal(isBanditCitizenTarget({ ...raider, occupationGarrison: true }, villager), false);

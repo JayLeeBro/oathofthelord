@@ -1,6 +1,7 @@
 export const FACTION_EXPEDITION_POLICY = Object.freeze({
   initialMinimum: 6,
   initialMaximum: 12,
+  initialDelaySeconds: 60,
   spawnMinimumSeconds: 180,
   spawnMaximumSeconds: 600,
   maximumAlive: 30,

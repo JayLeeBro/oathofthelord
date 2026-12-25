@@ -22,6 +22,9 @@ test("post-combat central siege applies only to nearby hostile ground soldiers",
   assert.equal(eligible({ centralPostCombatPending: false }), false);
   assert.equal(eligible({}, "lord"), false);
   assert.equal(eligible({}, "frost", "frost"), false);
+  assert.equal(eligible({}, "nomad-bandit", "bandit"), false);
+  assert.equal(eligible({}, "bandit", "nomad-bandit"), false);
+  assert.equal(eligible({}, "nomad-bandit", "lord"), true);
   assert.equal(eligible({ role: "civilian" }), false);
   assert.equal(eligible({ x: 78.01 }), false);
   assert.equal(eligible({ groundY: 2 }), false);

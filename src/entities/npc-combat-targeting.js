@@ -12,3 +12,11 @@ export function closerCombatTarget(npc, current, candidate) {
   }
   return current;
 }
+
+export function canMoveWhileMeleeAttacking(attacker, target) {
+  return (
+    target.moving &&
+    (target.role === "civilian" || target.targetIndex !== attacker.index) &&
+    !(target.attackTimer > 0 && target.attackTargetIndex === attacker.index)
+  );
+}

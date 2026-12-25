@@ -24,6 +24,7 @@ test("NPC weapons use the requested bonus before existing defense", () => {
   const context = {
     npcWeaponAttackBonus: runtimeTuning.npcWeaponAttackBonus,
     npcSpearHeavyArmorBonus: runtimeTuning.npcSpearHeavyArmorBonus,
+    npcSpearMountedBonus: runtimeTuning.npcSpearMountedBonus,
     isRangedSoldier: () => false,
     isArmedNPC: () => true,
     areArmedEnemies: () => false,
@@ -47,23 +48,74 @@ test("NPC weapons use the requested bonus before existing defense", () => {
   assert.equal(context.attack({ weaponType: 0 }, { soldierType: 2 }), 13);
 });
 
+test("spears add three damage to mounted NPCs and horses without changing other targets", () => {
+  const attackStart = source.indexOf("function getNPCAttackDamage(");
+  const attackEnd = source.indexOf("\n}", attackStart);
+  const context = {
+    npcWeaponAttackBonus: runtimeTuning.npcWeaponAttackBonus,
+    npcSpearHeavyArmorBonus: runtimeTuning.npcSpearHeavyArmorBonus,
+    npcSpearMountedBonus: runtimeTuning.npcSpearMountedBonus,
+  };
+  runInNewContext(`${source.slice(attackStart, attackEnd + 2)}\nthis.attack = getNPCAttackDamage;`, context);
+  const spear = { weaponType: 1 };
+  const rider = { soldierType: 0, mount: { phase: "mounted" } };
+  assert.equal(context.attack(spear, rider), 16);
+  assert.equal(context.attack(spear, { ...rider, soldierType: 2 }), 18);
+  assert.equal(context.attack(spear, { nomadMounted: true }), 16);
+  assert.equal(context.attack(spear, { isLordHorse: true }), 16);
+  assert.equal(context.attack(spear, { isNomadMount: true }), 16);
+  assert.equal(context.attack(spear, { role: "horse" }), 16);
+  assert.equal(context.attack(spear, { mount: { phase: "dead" } }), 13);
+  assert.equal(context.attack(spear, { isPlayer: true, mount: { phase: "mounted" } }), 13);
+  assert.equal(context.attack({ weaponType: 0 }, rider), 13);
+});
+
 test("offscreen melee damage includes the heavy armor bonus without changing ranged damage", () => {
   const attackStart = source.indexOf("function getNPCAttackDamage(");
   const attackEnd = source.indexOf("\n}", attackStart);
-  const actionStart = source.indexOf("      resolveCombatHit(\n        attacker, target,");
-  const actionEnd = source.indexOf("\n      );", actionStart);
+  const actionStart = source.indexOf("        resolveCombatHit(\n          attacker, target,");
+  const actionEnd = source.indexOf("\n        );", actionStart);
   assert.ok(attackStart >= 0 && attackEnd > attackStart && actionStart >= 0 && actionEnd > actionStart);
   const context = {
     npcWeaponAttackBonus: runtimeTuning.npcWeaponAttackBonus,
     npcSpearHeavyArmorBonus: runtimeTuning.npcSpearHeavyArmorBonus,
+    npcSpearMountedBonus: runtimeTuning.npcSpearMountedBonus,
     attacker: { weaponType: 1 },
     target: { soldierType: 2 },
     action: { projectile: null },
     resolveCombatHit: (_attacker, _target, damage) => { context.damage = damage; },
   };
-  const code = `${source.slice(attackStart, attackEnd + 2)}\n${source.slice(actionStart, actionEnd + 9)}`;
+  const code = `${source.slice(attackStart, attackEnd + 2)}\n${source.slice(actionStart, actionEnd + "\n        );".length)}`;
   runInNewContext(code, context);
   assert.equal(context.damage, 15);
+  context.action.projectile = {};
+  runInNewContext(code, context);
+  assert.equal(context.damage, 13);
+});
+
+test("offscreen spear actions apply the mounted bonus to either rider or horse", () => {
+  const attackStart = source.indexOf("function getNPCAttackDamage(");
+  const attackEnd = source.indexOf("\n}", attackStart);
+  const actionStart = source.indexOf("      if (action.targetNomadMount) {", attackEnd);
+  const actionEnd = source.indexOf("\n      if (gameOver)", actionStart);
+  assert.ok(actionStart >= 0 && actionEnd > actionStart);
+  const target = { mount: { phase: "mounted" } };
+  const context = {
+    npcWeaponAttackBonus: runtimeTuning.npcWeaponAttackBonus,
+    npcSpearHeavyArmorBonus: runtimeTuning.npcSpearHeavyArmorBonus,
+    npcSpearMountedBonus: runtimeTuning.npcSpearMountedBonus,
+    attacker: { weaponType: 1 },
+    target,
+    action: { targetNomadMount: false, projectile: null },
+    resolveCombatHit: (_attacker, _target, damage) => { context.damage = damage; },
+    damageNomadMountedHorse: (_attacker, _target, damage) => { context.damage = damage; },
+  };
+  const code = `${source.slice(attackStart, attackEnd + 2)}\n${source.slice(actionStart, actionEnd)}`;
+  runInNewContext(code, context);
+  assert.equal(context.damage, 16);
+  context.action.targetNomadMount = true;
+  runInNewContext(code, context);
+  assert.equal(context.damage, 16);
   context.action.projectile = {};
   runInNewContext(code, context);
   assert.equal(context.damage, 13);
@@ -86,6 +138,7 @@ test("visible spear strikes apply the heavy armor bonus", () => {
     npc, npcAttackDuration: 1,
     npcWeaponAttackBonus: runtimeTuning.npcWeaponAttackBonus,
     npcSpearHeavyArmorBonus: runtimeTuning.npcSpearHeavyArmorBonus,
+    npcSpearMountedBonus: runtimeTuning.npcSpearMountedBonus,
     THREE: { MathUtils: { clamp: (x, min, max) => Math.max(min, Math.min(max, x)) } },
     getNPCCombatTarget: () => target,
     areArmedEnemies: () => true,
@@ -93,6 +146,7 @@ test("visible spear strikes apply the heavy armor bonus", () => {
     isGateBlockingAttack: () => false,
     isTargetInForwardVision: () => true,
     getNPCMeleeAttackRange: () => 2.7,
+    shouldAttackNomadMount: () => false,
     resolveCombatHit: (_attacker, _target, damage) => { context.damage = damage; },
     setNPCThought() {},
   };
@@ -101,4 +155,24 @@ test("visible spear strikes apply the heavy armor bonus", () => {
     context,
   );
   assert.equal(context.damage, 15);
+  target.soldierType = 0;
+  target.mount = { phase: "mounted" };
+  npc.attackTimer = 0.4;
+  npc.attackTargetIndex = 2;
+  npc.attackResolved = false;
+  runInNewContext(
+    `${source.slice(attackStart, attackEnd + 2)}\n${progress}\nupdateNPCAttackProgress(npc, 0);`,
+    context,
+  );
+  assert.equal(context.damage, 16);
+  context.shouldAttackNomadMount = () => true;
+  context.damageNomadMountedHorse = (_attacker, _target, damage) => { context.damage = damage; };
+  npc.attackTimer = 0.4;
+  npc.attackTargetIndex = 2;
+  npc.attackResolved = false;
+  runInNewContext(
+    `${source.slice(attackStart, attackEnd + 2)}\n${progress}\nupdateNPCAttackProgress(npc, 0);`,
+    context,
+  );
+  assert.equal(context.damage, 16);
 });

@@ -1,5 +1,8 @@
+import { getFactionArmyName, getFactionName } from "../data/factions.js";
+
 export const OUTLYING_GARRISON_TOTAL = 27;
 export const OUTLYING_GARRISON_WALL_COUNT = 12;
+export const OUTLYING_GARRISON_WALKWAY_HALF_WIDTH = 0.8;
 
 export function isOutlyingGarrisonTarget(castleId, target) {
   return Boolean(
@@ -9,15 +12,7 @@ export function isOutlyingGarrisonTarget(castleId, target) {
 }
 
 export function getOutlyingFactionArmyLabel(faction) {
-  if (faction === "lord") return "領主軍";
-  if (faction === "bandit") return "強盜";
-  const factionLabels = {
-    "emerald-covenant": "翠林盟",
-    "redstone-legion": "赤岩軍",
-    "frostwolf-clan": "霜狼部",
-    "sundune-houses": "暮砂會",
-  };
-  return factionLabels[faction] ?? faction;
+  return faction === "nomad-bandit" ? getFactionName(faction) : getFactionArmyName(faction);
 }
 
 export function isGarrisonInCombat(garrison) {
@@ -183,7 +178,7 @@ export function createOutlyingGarrisonPlan(castle) {
 function getOutlyingGarrisonRoutePoint(npc, plan, point, result) {
   if (npc.garrisonLevel === "wall") {
     const wallIndex = Math.max(0, npc.garrisonSpawnIndex);
-    const depth = wallIndex % 2 === 0 ? 0.3 : 1.5;
+    const depth = wallIndex % 2 === 0 ? 0.3 : 0.6;
     const extent = plan.wallHalfExtent;
     const deltaX = point.x - plan.castleX;
     const deltaZ = point.z - plan.castleZ;
@@ -259,7 +254,7 @@ export function constrainOutlyingCastleWallPoint(
   castle,
   x,
   z,
-  walkwayHalfWidth = 1.5,
+  walkwayHalfWidth = OUTLYING_GARRISON_WALKWAY_HALF_WIDTH,
 ) {
   const local = getOutlyingCastleLocalPosition(castle, x, z);
   const extent = castle.wallHalfExtent;
@@ -294,6 +289,21 @@ export function constrainOutlyingCastleWallPoint(
   }
 
   return localToWorld(castle, localX, localZ);
+}
+
+export function isOutlyingGarrisonWallPositionWalkable(castle, x, z) {
+  const deltaX = x - castle.x;
+  const deltaZ = z - castle.z;
+  const localX = castle.rotationCosine * deltaX - castle.rotationSine * deltaZ;
+  const localZ = castle.rotationSine * deltaX + castle.rotationCosine * deltaZ;
+  const extent = castle.wallHalfExtent;
+  const halfWidth = OUTLYING_GARRISON_WALKWAY_HALF_WIDTH;
+  return (
+    (Math.abs(localX) <= extent + 0.0001 &&
+      Math.abs(Math.abs(localZ) - extent) <= halfWidth + 0.0001) ||
+    (Math.abs(localZ) <= extent + 0.0001 &&
+      Math.abs(Math.abs(localX) - extent) <= halfWidth + 0.0001)
+  );
 }
 
 export function getOutlyingCastleGarrisonSurface(castle, x, z, level) {

@@ -1,40 +1,88 @@
 import { roadCost, roadWaypoint } from "../core/roads.js";
 import { createStaticObstacles } from "../core/static-obstacles.js";
+import { findCentralWallRecoveryPoint, isCentralWallNavigationPosition } from "../core/central-wall-navigation.js";
+import { holdNomadOccupationPatrol, isNomadOccupationGroundPatrol, startNomadOccupationPatrolPause } from "../entities/nomad-occupation-patrol.js";
+import {
+  findBanditCastleApproach,
+  writeBanditCastleApproachGoal,
+} from "../core/bandit-castle-proximity.js";
 import { StableMinHeap } from "../core/stable-min-heap.js";
 import { getCentralGateApproachWaypoint, getCentralGateLeafWidth, hasCrossedCentralGate } from "../core/central-gate-approach.js";
 import { runtimeTuning } from "../config/runtime-tuning.js";
+import { world } from "../config/game-config.js";
+import { chooseCitizenEscapePoint, isCitizenBanditThreat, isCentralRefugeEnemy } from "../entities/citizen-refuge.js";
 import { lineHitsCentralTowers } from "../core/central-tower-line-of-sight.js";
 import { hitsPatrolBuilding } from "../core/patrol-building-bounds.js";
+import { constrainOutlyingCastleWallPoint } from "../entities/outlying-castle-garrison.js";
 import {
   NPC_STUCK_FAILSAFE_RADII,
   NPC_STUCK_MIN_MOVEMENT_DISTANCE,
   NPC_STUCK_RECOVERY_RADII,
+  isSegmentBlockedByLargeObstacle,
   startNPCStuckDetour,
   updateNPCStuckDetour,
   updateNPCStuckFailsafe,
 } from "../core/npc-stuck-detour.js";
-import { findRangedFiringPosition, isRangedSoldier, isRangedTargetSuppressed, updateRangedBlockedTimer } from "../entities/npc-ranged-recovery.js";
+import { findRangedFiringPosition, isNomadRetreatPosition, isRangedSoldier, isRangedTargetSuppressed, prepareNomadArcherFiringPosition, prepareNomadArcherRetreat, updateRangedBlockedTimer } from "../entities/npc-ranged-recovery.js";
 import { shouldStartCentralSiegeAfterCombat } from "../entities/npc-central-post-combat.js";
-import { getNPCMeleeAttackRange } from "../entities/npc-melee-range.js";
-import { closerCombatTarget } from "../entities/npc-combat-targeting.js";
+import {
+  getNPCMeleeAttackRange,
+  NPC_RANGED_MELEE_SWITCH_DISTANCE,
+  shouldSwitchRangedNPCToMelee,
+} from "../entities/npc-melee-range.js";
+import {
+  canMoveWhileMeleeAttacking,
+  closerCombatTarget,
+} from "../entities/npc-combat-targeting.js";
 import { bowArrowSpeed, calculateProjectileVelocity, crossbowBoltSpeed, projectileGravity, projectileMaxAge } from "../core/ballistics.js";
 import { canTargetPlayer } from "../entities/player-combat-target.js";
 import { updateNPCTorch } from "../entities/npc-torch.js";
-import { updateBanditCampThoughtTimers, updateExpeditionThoughtTimers } from "../entities/npc-thought.js";
+import {
+  queueNPCThought,
+  updateBanditCampThoughtTimers,
+  updateExpeditionThoughtTimers,
+} from "../entities/npc-thought.js";
 import { clearRetiredNPCTargets } from "../entities/npc-corpse-lifecycle.js";
 import { isCitizenEnteringVillageHouse } from "../entities/citizen-village-commute.js";
+import {
+  CITIZEN_SACK_PICKUP_ARRIVAL_DISTANCE,
+  CITIZEN_VILLAGE_WORK_DURATION,
+  createCitizenVillageWorkPlan,
+  getCitizenVillageWorkThought,
+  turnTowardCitizenVillageWork,
+} from "../entities/citizen-village-work.js";
 import { updateBanditCampRoutine } from "../entities/bandit-camp-routine.js";
-import { updateBanditVillageRaidGoal } from "../entities/bandit-village-raid.js";
+import {
+  hasLivingVillageCivilian,
+  isBanditVillageHuntTarget,
+  isWithinVillageRaidArea,
+  VILLAGE_RAID_RADIUS,
+  updateBanditVillageRaidGoal,
+} from "../entities/bandit-village-raid.js";
 import { isBanditCitizenTarget } from "../entities/bandit-citizen-target.js";
-import { getRecruitmentOfficerDuty } from "../entities/recruitment-officer.js";
+import { getRecruitmentOfficerDuty, isRecruitmentOfficerSeated } from "../entities/recruitment-officer.js";
 import { PLAYER_RECRUIT_FOLLOW_RANGE } from "../entities/player-recruitment.js";
 import { isPlayerRecruitSiegeActive } from "../entities/player-recruit-siege.js";
 import { isOutlyingGarrisonTarget } from "../entities/outlying-castle-garrison.js";
 import { getOutlyingRockThrowPosition } from "../entities/castle-rock-defense.js";
-import { chooseCivilianFleeMultiplier, getNPCMovementState, getNPCSpeedMultiplier } from "../core/npc-movement-speed.js";
+import { chooseCivilianFleeMultiplier, getNPCMovementState, getNPCTravelSpeed } from "../core/npc-movement-speed.js";
 import { beginNPCGuard, canNPCGuard, tryNPCGuard } from "../entities/combat-guard.js";
+import { areAlliedFactions } from "../core/faction-relationships.js";
+import { applyNomadMountWorldState, updateNomadMountCorpse } from "../entities/nomad-mount.js";
+import { getNomadAttackAimHeight, getNomadRiderHeightOffset, shouldAttackNomadMount } from "../entities/nomad-rider-height.js";
+import { updateNomadArcherOrbit } from "../entities/npc-nomad-archer-orbit.js";
+import { createOffscreenNomadMountSimulation } from "./nomad-mount-offscreen.js";
 
 const staticObstacles = createStaticObstacles();
+let banditCastleZones = [];
+const banditVillageSiegeGoal = { x: 0, z: 0 };
+const offscreenNomadMounts = createOffscreenNomadMountSimulation({
+  ensurePath,
+  isSegmentWalkable,
+  sampleGroundHeight: (job, x, z) =>
+    sampleNavigationHeight(sampleTerrainHeight(job.terrain, x, z), job.walkableSurfaces, x, z),
+  findRecoveryPoint: findOffscreenRecoveryPoint,
+});
 
 const SIMULATION_TYPED_FIELDS = {
   index32: [
@@ -57,6 +105,7 @@ const SIMULATION_TYPED_FIELDS = {
     "wallTowerExitIndex",
     "fireSeatIndex",
     "taskTargetIndex",
+    "nomadInvasionBatchId",
   ],
   float64: [
     "x",
@@ -69,6 +118,8 @@ const SIMULATION_TYPED_FIELDS = {
     "goalZ",
     "navTargetX",
     "navTargetZ",
+    "nomadInvasionGoalX",
+    "nomadInvasionGoalZ",
     "stuckFailsafeX",
     "stuckFailsafeZ",
   ],
@@ -119,6 +170,7 @@ const SIMULATION_TYPED_FIELDS = {
     "rangedLeadTarget",
     "factionExpedition",
     "factionDeparted",
+    "villageHuntActive",
   ],
 };
 
@@ -227,52 +279,10 @@ function canLowFrequencyOutlyingGroundDefenderShootExterior(
     simulation.weaponType >= 2 &&
     simulation.homeCastleId &&
     target?.alive &&
-    target.faction !== simulation.faction &&
+    !areAlliedFactions(target.faction, simulation.faction) &&
     target.targetCastleId === simulation.homeCastleId &&
     !target.insideOutlyingCastleIds?.includes(simulation.homeCastleId)
   );
-}
-
-function constrainOutlyingCastleWallPoint(castle, x, z, halfWidth = 1.5) {
-  const dx = x - castle.x;
-  const dz = z - castle.z;
-  let localX = castle.rotationCosine * dx - castle.rotationSine * dz;
-  let localZ = castle.rotationSine * dx + castle.rotationCosine * dz;
-  const extent = castle.wallHalfExtent;
-  const sides = [
-    Math.abs(localZ + extent),
-    Math.abs(localZ - extent),
-    Math.abs(localX - extent),
-    Math.abs(localX + extent),
-  ];
-  const side = sides.indexOf(Math.min(...sides));
-  const clamp = (value, minimum, maximum) =>
-    Math.max(minimum, Math.min(maximum, value));
-  if (side < 2) {
-    localX = clamp(localX, -extent, extent);
-    localZ = clamp(
-      localZ,
-      (side === 0 ? -extent : extent) - halfWidth,
-      (side === 0 ? -extent : extent) + halfWidth,
-    );
-  } else {
-    localX = clamp(
-      localX,
-      (side === 2 ? extent : -extent) - halfWidth,
-      (side === 2 ? extent : -extent) + halfWidth,
-    );
-    localZ = clamp(localZ, -extent, extent);
-  }
-  return {
-    x:
-      castle.x +
-      castle.rotationCosine * localX +
-      castle.rotationSine * localZ,
-    z:
-      castle.z -
-      castle.rotationSine * localX +
-      castle.rotationCosine * localZ,
-  };
 }
 
 function sampleNavigationHeight(terrainHeight, surfaces, x, z) {
@@ -307,6 +317,7 @@ function sampleNavigationHeight(terrainHeight, surfaces, x, z) {
 }
 
 const TICK_SECONDS = 0.5;
+const citizenEscapePoint = { x: 0, z: 0 };
 const COMBAT_CELL_SIZE = 24;
 const simulations = new Map();
 const retiredNPCIndices = new Set();
@@ -331,6 +342,11 @@ const otherUpdateOrder = [];
 let pathFindCallsThisTick = 0;
 let targetScansThisTick = 0;
 let nearbyQueriesThisTick = 0;
+const pendingOffscreenPaths = new Map();
+const offscreenPathQueue = [];
+const OFFSCREEN_PATH_SLICE_MS = 4;
+let offscreenPathTimer = null;
+let navigationRevision = 0;
 const offscreenWorkerDebug = {
   tickCount: 0,
   lastTickDurationMs: 0,
@@ -346,6 +362,8 @@ const offscreenWorkerDebug = {
   simulationCount: 0,
   combatantCount: 0,
   pathCacheSize: 0,
+  maximumPathSliceMs: 0,
+  pendingPaths: 0,
 };
 const pathCache = new Map();
 const MAX_PATH_CACHE_SIZE = 64;
@@ -358,9 +376,19 @@ const PENDING_CENTRAL_SIEGE_STATE_KEYS = new Set([
 const PUBLISHED_STATE_KEYS = [
   "heading",
   "alive",
+  "mount",
+  "nomadBandit",
   "banditCampId",
   "banditCampMode",
+  "banditSiegeRevision",
   "campOrderRevision",
+  "nomadInvasionBatchId",
+  "nomadInvasionMode",
+  "nomadInvasionGoalX",
+  "nomadInvasionGoalZ",
+  "campRaidVillageX",
+  "campRaidVillageZ",
+  "villageHuntActive",
   "campX",
   "campZ",
   "campSlot",
@@ -376,6 +404,9 @@ const PUBLISHED_STATE_KEYS = [
   "refugeCastleId",
   "refugeState",
   "refugeSafeTimer",
+  "refugeEscapeGoalReady",
+  "refugeEscapeRetry",
+  "refugeEscapeWarning",
   "fleeTargetIndex",
   "fleeSpeedMultiplier",
   "manualSpawnKind",
@@ -453,6 +484,13 @@ const PUBLISHED_STATE_KEYS = [
   "planCount",
   "taskTargetIndex",
   "villageWanderRemaining",
+  "villageWorkCycle",
+  "villageWorkType",
+  "villageWorkPhase",
+  "villageWorkDestinationX",
+  "villageWorkDestinationZ",
+  "villageWorkHeading",
+  "villageWorkDestinationHeading",
   "cityWanderRemaining",
   "commutePhase",
   "commuteReleaseTimer",
@@ -476,6 +514,17 @@ const PUBLISHED_STATE_KEYS = [
   "rangedFiringX",
   "rangedFiringZ",
   "rangedFiringElapsed",
+  "nomadRetreatActive",
+  "nomadRetreatRetry",
+  "nomadOrbitActive",
+  "nomadOrbitTargetIndex",
+  "nomadOrbitX",
+  "nomadOrbitZ",
+  "nomadOrbitCenterX",
+  "nomadOrbitCenterZ",
+  "nomadOrbitRetry",
+  "nomadOrbitSide",
+  "nomadOrbitBlockedTime",
   "rangedResumeGoalX",
   "rangedResumeGoalZ",
   "rangedResumeAiState",
@@ -627,7 +676,7 @@ function isOutlyingWallExteriorRangedTarget(simulation, target) {
     target?.alive &&
     target.weaponType >= 2 &&
     target.faction !== "civilian" &&
-    target.faction !== simulation.faction &&
+    !areAlliedFactions(target.faction, simulation.faction) &&
     !target.insideOutlyingCastleIds?.includes(simulation.homeCastleId)
   );
 }
@@ -677,8 +726,8 @@ function hasLineOfSight(simulation, target) {
       )
     )
   ) return false;
-  const startY = simulation.groundY + 1.16;
-  const endY = target.groundY + 0.9;
+  const startY = simulation.groundY + getNomadRiderHeightOffset(simulation) + 1.16;
+  const endY = getNomadAttackAimHeight(simulation, target, 0.9);
   return (
     !rangedShotIntersectsBoxes(simulation, target, startY, endY, simulation.navigation?.lineOfSightBoxes) &&
     !rangedShotIntersectsBoxes(simulation, target, startY, endY, simulation.dynamicLineOfSightBoxes)
@@ -688,8 +737,8 @@ function hasLineOfSight(simulation, target) {
 function hasClearRangedShot(simulation, target) {
   if (!hasLineOfSight(simulation, target)) return false;
   if (!isRangedSoldier(simulation, simulation.isCentralDefender)) return true;
-  const startY = simulation.groundY + 1.16;
-  const endY = (target.groundY ?? 0) + 0.9;
+  const startY = simulation.groundY + getNomadRiderHeightOffset(simulation) + 1.16;
+  const endY = getNomadAttackAimHeight(simulation, target, 0.9);
   if (
     (!simulation.wallPatrolMode || (simulation.isCentralDefender && !simulation.homeCastleId)) &&
     lineHitsCentralTowers(
@@ -713,7 +762,7 @@ function hasClearRangedShot(simulation, target) {
         box.courtyardStructure &&
         lineIntersectsBox(
           simulation.x, startY, simulation.z,
-          target.x, (target.groundY ?? 0) + 0.82, target.z,
+          target.x, (target.groundY ?? 0) + getNomadRiderHeightOffset(target) + 0.82, target.z,
           box, 0.001, 0.999,
         )
       ) return false;
@@ -729,7 +778,7 @@ function hasClearRangedShot(simulation, target) {
   const shotX = target.x - originX;
   const shotZ = target.z - originZ;
   const horizontalDistance = Math.hypot(shotX, shotZ);
-  const verticalDistance = (target.groundY ?? 0) + 0.82 - startY;
+  const verticalDistance = (target.groundY ?? 0) + getNomadRiderHeightOffset(target) + 0.82 - startY;
   const gravity = simulation.weaponType === 2 ? 0 : projectileGravity;
   const speed = simulation.weaponType === 2 ? crossbowBoltSpeed : bowArrowSpeed;
   let flightTime;
@@ -788,7 +837,7 @@ function rangedShotIntersectsBoxes(simulation, target, startY, endY, boxes, igno
   return false;
 }
 
-function findOffscreenRangedFiringPosition(simulation, target) {
+function findOffscreenRangedFiringPosition(simulation, target, retreat = false) {
   const wall = simulation.wallPatrolMode
     ? {
         x: simulation.centralCastleX ?? 0,
@@ -808,6 +857,7 @@ function findOffscreenRangedFiringPosition(simulation, target) {
     const job = simulation.navigation;
     if (
       !job ||
+      (retreat && !isNomadRetreatPosition(simulation, target, x, z)) ||
       Math.hypot(target.x - x, target.z - z) > getCombatVisionRange(simulation, target) ||
       !isSegmentWalkable(
         job, simulation.x, simulation.z, x, z,
@@ -829,13 +879,17 @@ function findOffscreenRangedFiringPosition(simulation, target) {
   });
 }
 
+function findOffscreenNomadRetreatPosition(simulation, target) {
+  return findOffscreenRangedFiringPosition(simulation, target, true);
+}
+
 function moveOffscreenRangedFiringPosition(simulation, target, delta) {
   const dx = simulation.rangedFiringX - simulation.x;
   const dz = simulation.rangedFiringZ - simulation.z;
   const distance = Math.hypot(dx, dz);
   simulation.rangedFiringElapsed = (simulation.rangedFiringElapsed ?? 0) + delta;
   if (distance <= 0.4 || simulation.rangedFiringElapsed >= 8) return false;
-  const step = Math.min(distance, simulation.speed * getNPCSpeedMultiplier(simulation) * delta);
+  const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
   const x = simulation.x + dx / distance * step;
   const z = simulation.z + dz / distance * step;
   const job = simulation.navigation;
@@ -854,13 +908,145 @@ function moveOffscreenRangedFiringPosition(simulation, target, delta) {
           sampleTerrainHeight(job.terrain, x, z), job.walkableSurfaces, x, z,
         );
   }
-  simulation.heading = Math.atan2(-(target.x - x), -(target.z - z));
+  simulation.heading = simulation.nomadRetreatActive &&
+    simulation.nomadBandit && simulation.mount?.phase === "mounted" &&
+    simulation.weaponType === 3
+    ? Math.atan2(-dx, -dz)
+    : Math.atan2(-(target.x - x), -(target.z - z));
   simulation.moving = true;
-  simulation.action = null;
-  simulation.attackTimer = 0;
-  simulation.attackResolved = true;
-  simulation.attackTargetIndex = -1;
+  if (
+    simulation.nomadRetreatActive &&
+    simulation.nomadBandit &&
+    simulation.mount?.phase === "mounted" &&
+    simulation.weaponType === 3
+  ) {
+    if (
+      simulation.actionCooldown <= 0 &&
+      (simulation.attackResolved !== false || !(simulation.attackTimer > 0)) &&
+      !(simulation.guardTimer > 0) &&
+      Math.hypot(target.x - x, target.z - z) <= getCombatVisionRange(simulation, target) &&
+      hasClearRangedShot(simulation, target)
+    ) {
+      simulation.actionCooldown = 1.8;
+      simulation.action = target;
+    }
+  } else {
+    simulation.action = null;
+    simulation.attackTimer = 0;
+    simulation.attackResolved = true;
+    simulation.attackTargetIndex = -1;
+  }
   return true;
+}
+
+function resolveOffscreenNomadPendingShot(simulation, target, delta) {
+  if (!(simulation.attackTimer > 0) || simulation.attackResolved) return;
+  simulation.attackTimer = Math.max(0, simulation.attackTimer - delta);
+  if (simulation.attackTimer > runtimeTuning.npcAttackDuration * 0.5) return;
+  if (!simulation.moving) {
+    simulation.attackTimer = runtimeTuning.npcAttackDuration * 0.5;
+    return;
+  }
+  simulation.attackResolved = true;
+  if (
+    target?.index === simulation.attackTargetIndex &&
+    Math.hypot(target.x - simulation.x, target.z - simulation.z) <=
+      getCombatVisionRange(simulation, target) &&
+    hasClearRangedShot(simulation, target)
+  ) simulation.action = target;
+}
+
+function isOffscreenNomadOrbitWalkable(simulation, x, z) {
+  return Boolean(simulation.navigation &&
+    isWalkable(simulation.navigation, x, z, simulation.x, simulation.z));
+}
+
+function updateOffscreenNomadArcherOrbit(simulation, target, delta) {
+  const previousX = simulation.nomadOrbitX;
+  const previousZ = simulation.nomadOrbitZ;
+  const previousTarget = simulation.nomadOrbitTargetIndex;
+  const hasWaypoint = updateNomadArcherOrbit(
+    simulation, target, delta, isOffscreenNomadOrbitWalkable,
+  );
+  simulation.combatTarget = target;
+  simulation.targetIndex = target.index;
+  simulation.actionTargetIndex = target.index;
+  simulation.combatActive = true;
+  simulation.aiState = "engage";
+  simulation.moving = false;
+  if (!hasWaypoint && simulation.nomadSiegeWaitingForPath) {
+    simulation.nomadSiegeWaitingForPath = false;
+  }
+  if (hasWaypoint) {
+    if (
+      previousX !== simulation.nomadOrbitX || previousZ !== simulation.nomadOrbitZ ||
+      previousTarget !== simulation.nomadOrbitTargetIndex
+    ) {
+      simulation.path.length = 0;
+      simulation.pathGoalKey = "";
+      simulation.pathReplanRemaining = 0;
+    }
+    simulation.goalX = simulation.nomadOrbitX;
+    simulation.goalZ = simulation.nomadOrbitZ;
+    if (ensurePath(simulation) === false &&
+        (isNomadCentralSiege(simulation) || pendingOffscreenPaths.has(simulation))) {
+      return;
+    }
+    while (simulation.path.length > 0 &&
+      Math.hypot(simulation.path[0].x - simulation.x, simulation.path[0].z - simulation.z) < 0.3) {
+      simulation.path.shift();
+    }
+    const waypoint = simulation.path[0];
+    if (waypoint) {
+      const dx = waypoint.x - simulation.x;
+      const dz = waypoint.z - simulation.z;
+      const distance = Math.hypot(dx, dz);
+      const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
+      const x = distance > 0 ? simulation.x + dx / distance * step : simulation.x;
+      const z = distance > 0 ? simulation.z + dz / distance * step : simulation.z;
+      if (step > 0 && isSegmentWalkable(simulation.navigation, simulation.x, simulation.z, x, z)) {
+        simulation.x = x;
+        simulation.z = z;
+        simulation.heading = Math.atan2(-dx, -dz);
+        simulation.groundY = isInsideGarrisonInterior(simulation.navigation, x, z)
+          ? simulation.navigation.garrisonInterior.groundY
+          : sampleNavigationHeight(
+              sampleTerrainHeight(simulation.navigation.terrain, x, z),
+              simulation.navigation.walkableSurfaces, x, z,
+            );
+        simulation.moving = true;
+      } else {
+        simulation.path.length = 0;
+        simulation.pathGoalKey = "";
+      }
+    }
+  }
+  if (simulation.moving) {
+    simulation.nomadOrbitBlockedTime = 0;
+  } else {
+    simulation.nomadOrbitBlockedTime = (simulation.nomadOrbitBlockedTime ?? 0) + delta;
+    if (simulation.nomadOrbitBlockedTime >= 3) {
+      simulation.nomadOrbitBlockedTime = 0;
+      simulation.nomadOrbitSide = simulation.nomadOrbitSide === 1 ? -1 : 1;
+      simulation.nomadOrbitActive = false;
+      simulation.nomadOrbitRetry = 0;
+      simulation.path.length = 0;
+      simulation.pathGoalKey = "";
+      simulation.pathReplanRemaining = 0;
+    }
+  }
+  const pendingShot = simulation.attackTimer > 0 && !simulation.attackResolved;
+  resolveOffscreenNomadPendingShot(simulation, target, delta);
+  if (
+    simulation.moving && !pendingShot && !simulation.action &&
+    simulation.actionCooldown <= 0 && !(simulation.guardTimer > 0) &&
+    Math.hypot(target.x - simulation.x, target.z - simulation.z) <=
+      getCombatVisionRange(simulation, target) &&
+    hasClearRangedShot(simulation, target)
+  ) {
+    simulation.actionCooldown = 1.8;
+    simulation.action = target;
+  }
 }
 
 function canLowFrequencyWallDefenderBypassObstacle(simulation, target) {
@@ -869,7 +1055,7 @@ function canLowFrequencyWallDefenderBypassObstacle(simulation, target) {
     !simulation.wallPatrolMode ||
     simulation.weaponType < 2 ||
     !target?.alive ||
-    target.faction === simulation.faction
+    areAlliedFactions(target.faction, simulation.faction)
   ) {
     return false;
   }
@@ -891,7 +1077,7 @@ function canLowFrequencyWallDefenderBypassGate(simulation, target) {
     !simulation.wallPatrolMode ||
     simulation.weaponType < 2 ||
     !target?.alive ||
-    target.faction === simulation.faction
+    areAlliedFactions(target.faction, simulation.faction)
   ) return false;
   if (
     !simulation.gateUnderAttack ||
@@ -932,7 +1118,7 @@ function canLowFrequencyGroundRangedTargetCentralWall(simulation, target) {
     !simulation.wallPatrolMode &&
     !simulation.occupationGarrison &&
     target?.alive &&
-    target.faction !== simulation.faction &&
+    !areAlliedFactions(target.faction, simulation.faction) &&
     target.insideCentralCastle === true &&
     target.onCentralWall === true
   );
@@ -997,10 +1183,10 @@ function centralWallBlocksLowFrequencyRangedLine(simulation, target) {
     side !== targetSide &&
     lineIntersectsBox(
       simulation.x,
-      simulation.groundY + 1.16,
+      simulation.groundY + getNomadRiderHeightOffset(simulation) + 1.16,
       simulation.z,
       target.x,
-      target.groundY + 0.9,
+      target.groundY + getNomadRiderHeightOffset(target) + 0.9,
       target.z,
       {
         minX: wall.minX,
@@ -1034,10 +1220,10 @@ function crossesClosedGateGeometry(simulation, target) {
           )
         : lineIntersectsBox(
       simulation.x,
-      simulation.groundY + 1.16,
+      simulation.groundY + getNomadRiderHeightOffset(simulation) + 1.16,
       simulation.z,
       target.x,
-      target.groundY + 0.9,
+      target.groundY + getNomadRiderHeightOffset(target) + 0.9,
       target.z,
       box,
         )
@@ -1185,20 +1371,21 @@ function sampleTerrainHeight(terrain, x, z) {
 }
 
 function isWalkable(job, x, z, originX = job.patrolOriginX, originZ = job.patrolOriginZ, groundYOverride = null) {
+  if (!isCentralWallNavigationPosition(job.centralWall, x, z)) return false;
   if (
     job.avoidPatrolBuildings &&
     hitsPatrolBuilding(job.patrolBuildingBoxes, x, z, job.radius, originX, originZ)
   ) return false;
   const inGarrisonInterior = isInsideGarrisonInterior(job, x, z);
-  if (inGarrisonInterior && !job.avoidPatrolBuildings) return true;
-  const groundY = Number.isFinite(groundYOverride)
+  const groundY = job.centralWall?.groundY ?? (Number.isFinite(groundYOverride)
     ? groundYOverride
     : inGarrisonInterior ? job.garrisonInterior.groundY : sampleNavigationHeight(
         sampleTerrainHeight(job.terrain, x, z), job.walkableSurfaces, x, z,
-      );
+      ));
   if (staticObstacles.blocked(
     x, z, job.radius, overlapsBox, groundY, job.height ?? 1.8,
   )) return false;
+  if (inGarrisonInterior && !job.avoidPatrolBuildings) return true;
   for (const box of job.boxes) {
     if (!overlapsBox(x, z, job.radius, box)) continue;
     if (
@@ -1245,6 +1432,7 @@ function isInsideGarrisonInterior(job, x, z) {
 }
 
 function isSegmentWalkable(job, startX, startZ, endX, endZ, groundYOverride = null) {
+  groundYOverride = job.centralWall?.groundY ?? groundYOverride;
   const distance = Math.hypot(endX - startX, endZ - startZ);
   const samples = Math.max(1, Math.ceil(distance / Math.max(0.25, job.cellSize * 0.35)));
   let previousX = startX;
@@ -1289,6 +1477,13 @@ function isSegmentWalkable(job, startX, startZ, endX, endZ, groundYOverride = nu
 }
 
 function findPath(job, useStableHeap = false) {
+  const search = calculatePath(job, useStableHeap);
+  let result = search.next();
+  while (!result.done) result = search.next();
+  return result.value;
+}
+
+function* calculatePath(job, useStableHeap) {
   const cellSize = job.cellSize;
   const startX = Math.round(job.startX / cellSize);
   const startZ = Math.round(job.startZ / cellSize);
@@ -1311,11 +1506,12 @@ function findPath(job, useStableHeap = false) {
     if (!walkable.has(key)) walkable.set(key, isWalkable(job, x * cellSize, z * cellSize));
     return walkable.get(key);
   };
-  const findNearby = (centerX, centerZ, fromX, fromZ) => {
+  function* findNearby(centerX, centerZ, fromX, fromZ) {
     let result = null;
     let bestDistance = Infinity;
     for (let offsetX = -4; offsetX <= 4; offsetX += 1) {
       for (let offsetZ = -4; offsetZ <= 4; offsetZ += 1) {
+        yield;
         const x = centerX + offsetX;
         const z = centerZ + offsetZ;
         if (!cellWalkable(x, z)) continue;
@@ -1331,9 +1527,9 @@ function findPath(job, useStableHeap = false) {
       }
     }
     return result;
-  };
-  const start = findNearby(startX, startZ, job.startX, job.startZ);
-  const goal = findNearby(goalX, goalZ, null, null);
+  }
+  const start = yield* findNearby(startX, startZ, job.startX, job.startZ);
+  const goal = yield* findNearby(goalX, goalZ, null, null);
   if (!start || !goal) return [];
   const startKey = keyOf(start.x, start.z);
   const goalKey = keyOf(goal.x, goal.z);
@@ -1355,6 +1551,7 @@ function findPath(job, useStableHeap = false) {
   ];
   let expanded = 0;
   while ((heap ? heap.size : open.length) > 0 && expanded < job.maxNodes) {
+    yield;
     let current;
     if (heap) {
       current = heap.pop();
@@ -1407,6 +1604,77 @@ function findPath(job, useStableHeap = false) {
   }
   path.reverse();
   return path;
+}
+
+function cancelOffscreenPath(simulation) {
+  const task = pendingOffscreenPaths.get(simulation);
+  if (!task) return;
+  pendingOffscreenPaths.delete(simulation);
+  const index = offscreenPathQueue.indexOf(task);
+  if (index >= 0) offscreenPathQueue.splice(index, 1);
+  task.search.return();
+}
+
+function isOffscreenPathCurrent(task) {
+  const simulation = task.simulation;
+  const active = (simulations.get(simulation.index) === simulation && simulation.alive) ||
+    offscreenNomadMounts.owns(simulation);
+  return active &&
+    simulation.navigation === task.navigation &&
+    navigationRevision === task.navigationRevision &&
+    simulation.path === task.path &&
+    simulation.pathGoalKey === task.goalKey &&
+    `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}` === task.goalKey &&
+    Math.hypot(simulation.x - task.startX, simulation.z - task.startZ) < 0.3;
+}
+
+function runOffscreenPathSlice(task) {
+  const startedAt = performance.now();
+  let result;
+  do {
+    result = task.search.next();
+  } while (!result.done && performance.now() - startedAt < OFFSCREEN_PATH_SLICE_MS);
+  offscreenWorkerDebug.maximumPathSliceMs = Math.max(
+    offscreenWorkerDebug.maximumPathSliceMs,
+    performance.now() - startedAt,
+  );
+  if (result.done) {
+    pendingOffscreenPaths.delete(task.simulation);
+    const simulation = task.simulation;
+    if (
+      result.value === "blocked-village-raid-goal" &&
+      simulation.pathGoalKey === task.goalKey &&
+      `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}` === task.goalKey &&
+      simulation.path.length > 0
+    ) {
+      const endpoint = simulation.path[simulation.path.length - 1];
+      if (!Number.isSafeInteger(simulation.villageRaidWanderStep)) {
+        simulation.villageRaidWanderStep = -1;
+      }
+      simulation.villageRaidWanderX = endpoint.x;
+      simulation.villageRaidWanderZ = endpoint.z;
+      simulation.goalX = endpoint.x;
+      simulation.goalZ = endpoint.z;
+      simulation.pathGoalKey = `${endpoint.x.toFixed(1)}:${endpoint.z.toFixed(1)}`;
+    }
+  }
+  return result.done;
+}
+
+function scheduleOffscreenPaths() {
+  if (simulationPaused || offscreenPathTimer !== null || offscreenPathQueue.length === 0) return;
+  offscreenPathTimer = setTimeout(() => {
+    offscreenPathTimer = null;
+    if (simulationPaused) return;
+    const task = offscreenPathQueue.shift();
+    if (!task) return;
+    if (!isOffscreenPathCurrent(task)) {
+      cancelOffscreenPath(task.simulation);
+    } else if (!runOffscreenPathSlice(task)) {
+      offscreenPathQueue.push(task);
+    }
+    scheduleOffscreenPaths();
+  }, 0);
 }
 
 function smoothOffscreenPath(simulation) {
@@ -1504,7 +1772,10 @@ function beginSimulation(message) {
     !(state.enteredCity ?? message.enteredCity) && !message.combatTarget?.alive;
   const joinRoad = !centralApproach && !wallPatrolMode && !handoffPath.length && message.navigation &&
     roadWaypoint(message.x, message.z, handoffGoalX, handoffGoalZ, roadStep) &&
-    isSegmentWalkable(message.navigation, message.x, message.z, roadStep.x, roadStep.z);
+    isSegmentWalkable(message.navigation, message.x, message.z, roadStep.x, roadStep.z) &&
+    !isOffscreenLargeObstacleRoute({
+      ...message, ...state, goalX: handoffGoalX, goalZ: handoffGoalZ,
+    });
   const initialPath = handoffPath.length > 0
     ? handoffPath
     : (
@@ -1590,6 +1861,17 @@ function beginSimulation(message) {
       ? message.groundLockedY
       : null,
   };
+  if (!gateDuty && isNomadOccupationGroundPatrol(simulation)) {
+    simulation.pauseRemaining = state.pauseRemaining ?? state.garrisonTargetPause ?? message.pauseRemaining ?? 0;
+    simulation.garrisonTargetPause = simulation.pauseRemaining;
+    simulation.garrisonRouteIndex = routeIndex;
+    simulation.stationaryAtGoal = simulation.pauseRemaining > 0;
+    if (!simulation.homeCastleId) {
+      simulation.route = [];
+      simulation.patrolRoute = [];
+      simulation.loopRoute = false;
+    }
+  }
   simulationTypedState.attach(simulation, message.index);
   simulations.set(message.index, simulation);
 }
@@ -1618,7 +1900,9 @@ function isOutdoorPatrolGoal(job, x, z) {
 }
 
 function chooseWanderGoal(simulation) {
-  if (restoreGarrisonPatrolRoute(simulation)) {
+  const centralNomad =
+    isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId;
+  if (!centralNomad && restoreGarrisonPatrolRoute(simulation)) {
     return;
   }
   simulation.route = [];
@@ -1638,16 +1922,19 @@ function chooseWanderGoal(simulation) {
   const centerZ = simulation.centralCastleZ ?? 0;
   simulation.goalX = simulation.x;
   simulation.goalZ = simulation.z;
-  for (let attempt = 0; attempt < (outdoorPatrol ? 16 : 1); attempt += 1) {
+  let foundGoal = false;
+  for (let attempt = 0; attempt < (outdoorPatrol || centralNomad ? 16 : 1); attempt += 1) {
     const radius = 5 + randomFor(simulation) * (occupiedInterior ? 10 : 15);
     const angle = randomFor(simulation) * Math.PI * 2;
-    const rawX = simulation.anchorX + Math.cos(angle) * radius;
-    const rawZ = simulation.anchorZ + Math.sin(angle) * radius;
+    const rawX = (centralNomad ? simulation.x : simulation.anchorX) + Math.cos(angle) * radius;
+    const rawZ = (centralNomad ? simulation.z : simulation.anchorZ) + Math.sin(angle) * radius;
     const x = Math.max(centerX - limit, Math.min(centerX + limit, rawX));
     const z = Math.max(centerZ - limit, Math.min(centerZ + limit, rawZ));
-    if (outdoorPatrol && !isOutdoorPatrolGoal(job, x, z)) continue;
+    if ((outdoorPatrol || centralNomad) && (!job || !isOutdoorPatrolGoal(job, x, z))) continue;
+    if (centralNomad && Math.hypot(x - simulation.x, z - simulation.z) <= 0.5) continue;
     simulation.goalX = x;
     simulation.goalZ = z;
+    foundGoal = true;
     break;
   }
   simulation.pathGoalKey = "";
@@ -1657,10 +1944,22 @@ function chooseWanderGoal(simulation) {
     simulation.homeCastleId
       ? 0
       : 2 + randomFor(simulation) * 6;
+  if (isNomadOccupationGroundPatrol(simulation)) {
+    simulation.patrolCooldownTimer = centralNomad && !foundGoal ? 0 : 8;
+  }
+  if (centralNomad) {
+    if (!foundGoal && !simulation.patrolGoalWarning) {
+      console.warn("Central nomad patrol could not find a walkable waypoint", simulation.index);
+      simulation.patrolGoalWarning = true;
+    } else if (foundGoal) {
+      simulation.patrolGoalWarning = false;
+    }
+  }
 }
 
 function restoreGarrisonPatrolRoute(simulation) {
   if (
+    (isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId) ||
     !Array.isArray(simulation.patrolRoute) ||
     simulation.patrolRoute.length === 0
   ) {
@@ -1865,6 +2164,9 @@ function syncCentralGarrisonTransition(simulation, state) {
           : []
       )
     : [];
+  if (isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId) {
+    simulation.patrolRoute = [];
+  }
   simulation.path = [];
   simulation.pathGoalKey = "";
   simulation.routeIndex =
@@ -2204,7 +2506,7 @@ function updateOffscreenRecruitRockDefense(simulation, delta) {
       !(target.isPlayer && target.testEnemyMode)
     ) ||
     (target.generation ?? 0) !== assignment.targetGeneration ||
-    target.faction === simulation.faction
+    areAlliedFactions(target.faction, simulation.faction)
   ) return false;
   const castle = {
     x: simulation.centralCastleX,
@@ -2251,6 +2553,79 @@ function updateOffscreenRecruitRockDefense(simulation, delta) {
   return true;
 }
 
+function hasNomadInvasionOrder(simulation) {
+  return !(isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId) &&
+    Number.isInteger(simulation.nomadInvasionBatchId) &&
+    simulation.nomadInvasionBatchId >= 0 &&
+    ["travel", "wait", "raid"].includes(simulation.nomadInvasionMode);
+}
+
+function getVillageRaidSiegeGoal(simulation) {
+  const castle = banditCastleZones[0];
+  if (
+    !simulation.villageHuntActive ||
+    !castle ||
+    areAlliedFactions(simulation.faction, castle.faction)
+  ) return false;
+  writeBanditCastleApproachGoal(
+    banditVillageSiegeGoal,
+    simulation.campRaidVillageX ?? 0,
+    simulation.campRaidVillageZ ?? 0,
+    castle,
+  );
+  return true;
+}
+
+function setNomadInvasionOrderGoal(simulation) {
+  if (!hasNomadInvasionOrder(simulation)) return false;
+  const mode = simulation.nomadInvasionMode;
+  if (mode === "raid") {
+    updateBanditVillageRaidGoal(simulation, simulation.villageWorkPoints);
+  }
+  const wandering = mode === "raid" &&
+    Number.isSafeInteger(simulation.villageRaidWanderStep);
+  const goalX = mode === "raid"
+    ? wandering ? simulation.villageRaidWanderX : simulation.campRaidVillageX
+    : simulation.nomadInvasionGoalX;
+  const goalZ = mode === "raid"
+    ? wandering ? simulation.villageRaidWanderZ : simulation.campRaidVillageZ
+    : simulation.nomadInvasionGoalZ;
+  const advanceToSiege = mode === "raid" &&
+    !simulation.combatTarget?.alive &&
+    getVillageRaidSiegeGoal(simulation);
+  const orderedGoalX = advanceToSiege ? banditVillageSiegeGoal.x : goalX;
+  const orderedGoalZ = advanceToSiege ? banditVillageSiegeGoal.z : goalZ;
+  if (!Number.isFinite(orderedGoalX) || !Number.isFinite(orderedGoalZ)) {
+    throw new Error("Nomad invasion requires a finite destination.");
+  }
+  const aiState = mode === "raid"
+    ? "village-raid"
+    : mode === "wait"
+      ? "nomad-invasion-wait"
+      : "nomad-invasion-travel";
+  if (
+    simulation.goalX !== orderedGoalX ||
+    simulation.goalZ !== orderedGoalZ ||
+    simulation.aiState !== aiState ||
+    simulation.route.length > 0
+  ) {
+    simulation.path.length = 0;
+    simulation.pathGoalKey = "";
+    simulation.pathReplanRemaining = 0;
+    simulation.route.length = 0;
+    simulation.routeIndex = 0;
+    simulation.loopRoute = false;
+  }
+  simulation.aiState = aiState;
+  simulation.goalX = orderedGoalX;
+  simulation.goalZ = orderedGoalZ;
+  simulation.taskPhase = "travel";
+  simulation.taskTimer = 0;
+  simulation.pauseRemaining = 0;
+  simulation.stationaryAtGoal = false;
+  return true;
+}
+
 function setBanditCampOrderGoal(simulation) {
   if (
     !Number.isInteger(simulation.banditCampId) ||
@@ -2266,11 +2641,16 @@ function setBanditCampOrderGoal(simulation) {
     wandering ? simulation.villageRaidWanderX : simulation.campRaidVillageX;
   const goalZ = returning ? simulation.campZ :
     wandering ? simulation.villageRaidWanderZ : simulation.campRaidVillageZ;
-  if (!Number.isFinite(goalX) || !Number.isFinite(goalZ)) return false;
+  const advanceToSiege = !returning &&
+    !simulation.combatTarget?.alive &&
+    getVillageRaidSiegeGoal(simulation);
+  const orderedGoalX = advanceToSiege ? banditVillageSiegeGoal.x : goalX;
+  const orderedGoalZ = advanceToSiege ? banditVillageSiegeGoal.z : goalZ;
+  if (!Number.isFinite(orderedGoalX) || !Number.isFinite(orderedGoalZ)) return false;
   const aiState = returning ? "camp-return" : "village-raid";
   if (
-    simulation.goalX !== goalX ||
-    simulation.goalZ !== goalZ ||
+    simulation.goalX !== orderedGoalX ||
+    simulation.goalZ !== orderedGoalZ ||
     simulation.aiState !== aiState ||
     simulation.route.length > 0
   ) {
@@ -2282,8 +2662,8 @@ function setBanditCampOrderGoal(simulation) {
     simulation.loopRoute = false;
   }
   simulation.aiState = aiState;
-  simulation.goalX = goalX;
-  simulation.goalZ = goalZ;
+  simulation.goalX = orderedGoalX;
+  simulation.goalZ = orderedGoalZ;
   simulation.taskPhase = "travel";
   simulation.taskTimer = 0;
   simulation.campActivity = null;
@@ -2295,6 +2675,9 @@ function setBanditCampOrderGoal(simulation) {
 }
 
 function chooseGoal(simulation) {
+  if (hasNomadInvasionOrder(simulation)) {
+    return setNomadInvasionOrderGoal(simulation);
+  }
   if (
     Number.isInteger(simulation.banditCampId) &&
     (simulation.banditCampMode === "village-raid" ||
@@ -2371,8 +2754,15 @@ function chooseGoal(simulation) {
     simulation.occupationGarrison ||
     simulation.isCentralDefender ||
     simulation.homeCastleId;
-  if (continuousDefender) simulation.pauseRemaining = 0;
+  if (continuousDefender && !isNomadOccupationGroundPatrol(simulation)) {
+    simulation.pauseRemaining = 0;
+  }
   if (simulation.pauseRemaining > 0) return false;
+  if (isNomadOccupationGroundPatrol(simulation) &&
+      simulation.stationaryAtGoal && simulation.route.length === 0) {
+    simulation.stationaryAtGoal = false;
+    chooseWanderGoal(simulation);
+  }
   if (
     simulation.departingSource &&
     simulation.sourceCastleId === "central" &&
@@ -2568,11 +2958,7 @@ function continuousDefenderPatrol(simulation) {
 
 function updateOutlyingGroundPatrol(simulation, delta) {
   if (
-    (simulation.navigation?.avoidPatrolBuildings && !simulation.homeCastleId) ||
-    (
-      !simulation.homeCastleId &&
-      !simulation.isCentralDefender
-    ) ||
+    !simulation.homeCastleId ||
     simulation.wallPatrolMode ||
     ["move-to-gate-guard", "gate-guard"].includes(simulation.aiState) ||
     !Array.isArray(simulation.route) ||
@@ -2592,6 +2978,7 @@ function updateOutlyingGroundPatrol(simulation, delta) {
   ) {
     return false;
   }
+  if (holdNomadOccupationPatrol(simulation, 0)) return true;
   const routeIndex =
     (
       (
@@ -2626,6 +3013,12 @@ function updateOutlyingGroundPatrol(simulation, delta) {
       (routeIndex + simulation.routeDirection + simulation.route.length) %
       simulation.route.length;
     simulation.garrisonRouteIndex = simulation.routeIndex;
+    if (isNomadOccupationGroundPatrol(simulation) &&
+        startNomadOccupationPatrolPause(simulation, randomFor(simulation))) {
+      simulation.path.length = 0;
+      simulation.pathGoalKey = "";
+      return true;
+    }
     target = simulation.route[simulation.routeIndex];
     simulation.goalX = target.x;
     simulation.goalZ = target.z;
@@ -2641,7 +3034,7 @@ function updateOutlyingGroundPatrol(simulation, delta) {
     )
   ) return false;
   if (distance > 0.0001) {
-    const step = Math.min(distance, simulation.speed * getNPCSpeedMultiplier(simulation) * delta);
+    const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
     simulation.x += deltaX / distance * step;
     simulation.z += deltaZ / distance * step;
     simulation.heading = Math.atan2(-deltaX, -deltaZ);
@@ -2683,7 +3076,8 @@ function updateWallRoutePatrol(simulation, delta) {
     ) % simulation.route.length;
   const centralRangedWallPatrol =
     !simulation.homeCastleId && simulation.weaponType >= 2;
-  if (centralRangedWallPatrol && simulation.route.length > 1) {
+  if (centralRangedWallPatrol && simulation.route.length > 1 &&
+      !simulation.navigation?.centralWall) {
     routeIndex = getNearestWallPatrolRouteIndex(
       simulation.route,
       simulation.x,
@@ -2754,8 +3148,44 @@ function updateWallRoutePatrol(simulation, delta) {
   simulation.garrisonRouteIndex = routeIndex;
   simulation.goalX = target.x;
   simulation.goalZ = target.z;
+  if (simulation.navigation?.centralWall) {
+    simulation.wallPatrolRouteIndex = routeIndex;
+    simulation.pauseRemaining = 0;
+    simulation.stationaryAtGoal = false;
+    simulation.groundY = simulation.groundLockedY ?? simulation.groundY;
+    if (ensurePath(simulation) === false) {
+      simulation.moving = false;
+      return true;
+    }
+    while (simulation.path.length > 0 &&
+      Math.hypot(simulation.path[0].x - simulation.x,
+        simulation.path[0].z - simulation.z) < 0.15) {
+      simulation.path.shift();
+    }
+    const waypoint = simulation.path[0];
+    simulation.moving = false;
+    if (!waypoint) return true;
+    deltaX = waypoint.x - simulation.x;
+    deltaZ = waypoint.z - simulation.z;
+    distance = Math.hypot(deltaX, deltaZ);
+    if (distance <= 0.0001) return true;
+    const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
+    const nextX = simulation.x + deltaX / distance * step;
+    const nextZ = simulation.z + deltaZ / distance * step;
+    if (isSegmentWalkable(simulation.navigation, simulation.x, simulation.z, nextX, nextZ)) {
+      simulation.x = nextX;
+      simulation.z = nextZ;
+      simulation.heading = Math.atan2(-deltaX, -deltaZ);
+      simulation.moving = true;
+    } else {
+      simulation.path.length = 0;
+      simulation.pathGoalKey = "";
+      simulation.pathReplanRemaining = 0.5;
+    }
+    return true;
+  }
   if (distance > 0.0001) {
-    const step = Math.min(distance, simulation.speed * getNPCSpeedMultiplier(simulation) * delta);
+    const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
     simulation.x += deltaX / distance * step;
     simulation.z += deltaZ / distance * step;
     simulation.heading = Math.atan2(-deltaX, -deltaZ);
@@ -2798,7 +3228,7 @@ function updateCentralGatePatrol(simulation, delta) {
   simulation.aiState = "gate-guard";
   simulation.goalX = targetX;
   simulation.goalZ = simulation.gateGuardZ;
-  const step = Math.min(distance, simulation.speed * getNPCSpeedMultiplier(simulation) * delta);
+  const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
   if (distance > 0.0001) {
     simulation.x += deltaX / distance * step;
     simulation.z += deltaZ / distance * step;
@@ -2913,12 +3343,19 @@ function applyTypedCombatantSnapshot(message) {
       combatant.playerRecruited = meta.playerRecruited === true;
       combatant.occupationGarrison = meta.occupationGarrison === true;
       combatant.isPlayer = meta.isPlayer === true;
+      combatant.isLordHorse = meta.isLordHorse === true;
+      combatant.nomadRiderHeightOffset = meta.nomadRiderHeightOffset ?? 0;
+      combatant.nomadMountRevision = meta.nomadMountRevision;
+      combatant.nomadMounted = meta.nomadMounted === true;
       combatant.invulnerable = meta.invulnerable !== false;
       combatant.testEnemyMode = meta.testEnemyMode === true;
       combatant.motionVelocityX = meta.motionVelocityX ?? 0;
       combatant.motionVelocityZ = meta.motionVelocityZ ?? 0;
-      combatant.moving =
-        Math.hypot(combatant.motionVelocityX, combatant.motionVelocityZ) > 0.01;
+      combatant.moving = meta.moving ??
+        (Math.hypot(combatant.motionVelocityX, combatant.motionVelocityZ) > 0.01);
+      combatant.targetIndex = meta.targetIndex;
+      combatant.attackTargetIndex = meta.attackTargetIndex;
+      combatant.attackTimer = meta.attackTimer;
       combatant.homeCastleId = meta.homeCastleId;
       combatant.garrisonLevel = meta.garrisonLevel;
       combatant.targetCastleId = meta.targetCastleId;
@@ -2980,7 +3417,7 @@ function isOutsideOutlyingWallTarget(simulation, target) {
   const isExteriorSiegeTarget =
     isOutlyingGarrisonTarget(simulation.homeCastleId, target) &&
     target.weaponType >= 0 &&
-    target.faction !== simulation.faction;
+    !areAlliedFactions(target.faction, simulation.faction);
   return Boolean(
     simulation.wallPatrolMode &&
     simulation.homeCastleId &&
@@ -3009,7 +3446,7 @@ function findVisibleGuardDutyTarget(simulation) {
       !target.alive ||
       (target.isPlayer && !canTargetPlayer(simulation, simulation.faction, target)) ||
       (target.weaponType < 0 && !target.isPlayer) ||
-      target.faction === simulation.faction ||
+      areAlliedFactions(target.faction, simulation.faction) ||
       target.faction === "civilian" ||
       isMeleeWallTarget(simulation, target) ||
       isOutsideOutlyingWallTarget(simulation, target) ||
@@ -3043,7 +3480,10 @@ function isOutlyingInteriorTarget(simulation, target) {
 }
 
 function resetOffscreenStuckTracking(simulation) {
-  if (simulation.role === "civilian") {
+  if (
+    simulation.role === "civilian" ||
+    (simulation.isCentralDefender && !simulation.homeCastleId && !simulation.wallPatrolMode)
+  ) {
     simulation.navStuckTimer = 0;
     simulation.navStuckAnchorX = simulation.x;
     simulation.navStuckAnchorZ = simulation.z;
@@ -3054,7 +3494,7 @@ function resetOffscreenStuckTracking(simulation) {
   simulation.offscreenStuckZ = simulation.z;
 }
 
-function findOffscreenRecoveryPoint(simulation) {
+function findOffscreenRecoveryPoint(simulation, avoidNPCs = false) {
   if (!simulation.navigation) return null;
   const job = simulation.navigation;
   for (const radius of NPC_STUCK_RECOVERY_RADII) {
@@ -3062,10 +3502,21 @@ function findOffscreenRecoveryPoint(simulation) {
       const angle = angleIndex * Math.PI / 8;
       const x = simulation.x + Math.cos(angle) * radius;
       const z = simulation.z + Math.sin(angle) * radius;
-      if (
-        isWalkable(job, x, z) &&
-        isSegmentWalkable(job, simulation.x, simulation.z, x, z)
-      ) return { x, z };
+      if (!isWalkable(job, x, z) ||
+          !isSegmentWalkable(job, simulation.x, simulation.z, x, z)) continue;
+      if (avoidNPCs) {
+        let occupied = false;
+        for (const other of combatants) {
+          if (!other.alive || other.index === simulation.index ||
+              Math.abs((other.groundY ?? 0) - (simulation.groundY ?? 0)) > 1.8) continue;
+          if (Math.hypot(other.x - x, other.z - z) < job.radius * 2) {
+            occupied = true;
+            break;
+          }
+        }
+        if (occupied) continue;
+      }
+      return { x, z };
     }
   }
   if (!simulation.targetCastleId || simulation.occupationGarrison) {
@@ -3092,7 +3543,7 @@ function findOffscreenRecoveryPoint(simulation) {
   return best;
 }
 
-function findOffscreenMealExitPoint(simulation) {
+function findOffscreenMealExitPoint(simulation, allowDetachedRecovery = false) {
   const job = simulation.navigation;
   if (!job) return null;
   for (const radius of NPC_STUCK_FAILSAFE_RADII) {
@@ -3102,7 +3553,8 @@ function findOffscreenMealExitPoint(simulation) {
       const z = simulation.z + Math.sin(angle) * radius;
       if (
         !isWalkable(job, x, z, simulation.x, simulation.z) ||
-        !isSegmentWalkable(job, simulation.x, simulation.z, x, z)
+        (!allowDetachedRecovery &&
+          !isSegmentWalkable(job, simulation.x, simulation.z, x, z))
       ) continue;
       let occupied = false;
       for (const other of combatants) {
@@ -3122,8 +3574,8 @@ function findOffscreenMealExitPoint(simulation) {
   return null;
 }
 
-function findOffscreenMealExitPosition(simulation) {
-  const position = findOffscreenMealExitPoint(simulation);
+function findOffscreenMealExitPosition(simulation, allowDetachedRecovery = false) {
+  const position = findOffscreenMealExitPoint(simulation, allowDetachedRecovery);
   if (!position) return null;
   const job = simulation.navigation;
   position.groundY = sampleNavigationHeight(
@@ -3133,6 +3585,21 @@ function findOffscreenMealExitPosition(simulation) {
     position.z,
   );
   return position;
+}
+
+function exitOffscreenRecruitmentSeat(simulation) {
+  if (!isRecruitmentOfficerSeated(simulation)) return true;
+  const position = findOffscreenMealExitPosition(simulation, true);
+  if (!position) {
+    simulation.moving = false;
+    return false;
+  }
+  simulation.x = position.x;
+  simulation.z = position.z;
+  simulation.groundY = position.groundY;
+  simulation.path.length = 0;
+  simulation.pathGoalKey = "";
+  return true;
 }
 
 function interruptOffscreenSoldierMeal(simulation) {
@@ -3174,9 +3641,34 @@ function prepareOffscreenSoldierForGateAlert(simulation) {
   return interruptOffscreenSoldierMeal(simulation);
 }
 
+function isOffscreenLargeObstacleRoute(simulation) {
+  const job = simulation.navigation;
+  if (!job) return false;
+  const { x, z, goalX, goalZ } = simulation;
+  const radius = job.radius ?? 0;
+  if (isSegmentBlockedByLargeObstacle(x, z, goalX, goalZ, job.boxes, radius, null, job.obstacles)) {
+    return true;
+  }
+  if (simulation.homeCastleId) return false;
+  return isSegmentBlockedByLargeObstacle(x, z, goalX, goalZ, staticObstacles.boxes, radius) ||
+    (job.avoidPatrolBuildings &&
+      isSegmentBlockedByLargeObstacle(x, z, goalX, goalZ, job.patrolBuildingBoxes, radius));
+}
+
 function updateOffscreenStuckRecovery(simulation, delta) {
   if (
-    simulation.wallPatrolMode ||
+    ((simulation.nomadBandit || simulation.targetCastleId === "central" ||
+      (!simulation.homeCastleId &&
+        (simulation.isCentralDefender || simulation.role === "civilian" ||
+          Number.isInteger(simulation.banditCampId)))) &&
+      pendingOffscreenPaths.has(simulation)) ||
+    (isNomadCentralSiege(simulation) && simulation.nomadSiegeWaitingForPath)
+  ) {
+    resetOffscreenStuckTracking(simulation);
+    return;
+  }
+  if (
+    (simulation.wallPatrolMode && !simulation.navigation?.centralWall) ||
     !simulation.alive ||
     !Number.isFinite(simulation.goalX) ||
     !Number.isFinite(simulation.goalZ)
@@ -3223,9 +3715,10 @@ function updateOffscreenStuckRecovery(simulation, delta) {
     resetOffscreenStuckTracking(simulation);
     return;
   }
-  const isCitizen = simulation.role === "civilian";
-  const anchorX = isCitizen ? simulation.navStuckAnchorX : simulation.offscreenStuckX;
-  const anchorZ = isCitizen ? simulation.navStuckAnchorZ : simulation.offscreenStuckZ;
+  const usesSharedStuckTracking = simulation.role === "civilian" ||
+    (simulation.isCentralDefender && !simulation.homeCastleId && !simulation.wallPatrolMode);
+  const anchorX = usesSharedStuckTracking ? simulation.navStuckAnchorX : simulation.offscreenStuckX;
+  const anchorZ = usesSharedStuckTracking ? simulation.navStuckAnchorZ : simulation.offscreenStuckZ;
   if (!Number.isFinite(anchorX) || !Number.isFinite(anchorZ)) {
     resetOffscreenStuckTracking(simulation);
     return;
@@ -3234,18 +3727,49 @@ function updateOffscreenStuckRecovery(simulation, delta) {
     Math.hypot(
       simulation.x - anchorX,
       simulation.z - anchorZ,
-    ) >= (isCitizen ? runtimeTuning.npcStuckDisplacement : 0.5)
+    ) >= (usesSharedStuckTracking ? runtimeTuning.npcStuckDisplacement : 0.5)
   ) {
     resetOffscreenStuckTracking(simulation);
     return;
   }
-  if (isCitizen) {
+  if (usesSharedStuckTracking) {
     simulation.navStuckTimer = (simulation.navStuckTimer || 0) + delta;
     if (simulation.navStuckTimer < runtimeTuning.npcStuckDuration) return;
   } else {
     simulation.offscreenStuckTimer =
       (simulation.offscreenStuckTimer ?? 0) + delta;
     if (simulation.offscreenStuckTimer < 3) return;
+  }
+  if (simulation.navigation?.centralWall) {
+    const job = simulation.navigation;
+    if (!isWalkable(job, simulation.x, simulation.z)) {
+      const point = findCentralWallRecoveryPoint(
+        job.centralWall, simulation.x, simulation.z, simulation.goalX, simulation.goalZ,
+        (x, z) => {
+          if (!isWalkable(job, x, z)) return false;
+          for (const other of combatants) {
+            if (other.alive && other.index !== simulation.index &&
+              Math.abs((other.groundY ?? 0) - simulation.groundY) <= 1.8 &&
+              Math.hypot(other.x - x, other.z - z) < job.radius * 2) return false;
+          }
+          return true;
+        },
+      );
+      if (point) {
+        simulation.x = point.x;
+        simulation.z = point.z;
+        cancelOffscreenPath(simulation);
+      }
+    }
+    if (!pendingOffscreenPaths.has(simulation)) {
+      simulation.path.length = 0;
+      simulation.pathGoalKey = "";
+      simulation.pathReplanRemaining = 0;
+      simulation.stuckDetour = null;
+      ensurePath(simulation);
+    }
+    resetOffscreenStuckTracking(simulation);
+    return;
   }
   if (
     simulation.isCentralDefender &&
@@ -3255,7 +3779,9 @@ function updateOffscreenStuckRecovery(simulation, delta) {
     !simulation.combatTarget?.alive &&
     !simulation.combatActive &&
     simulation.loopRoute &&
-    simulation.route.length > 1
+    simulation.route.length > 1 &&
+    simulation.path.length === 0 &&
+    !pendingOffscreenPaths.has(simulation)
   ) {
     simulation.routeIndex =
       (
@@ -3273,7 +3799,22 @@ function updateOffscreenStuckRecovery(simulation, delta) {
     resetOffscreenStuckTracking(simulation);
     return;
   }
-  if (campRoutineActive || isCitizen) {
+  const largeObstacleRoute = isOffscreenLargeObstacleRoute(simulation);
+  const centralGroundPathStalled =
+    !simulation.homeCastleId && !simulation.wallPatrolMode &&
+    (simulation.isCentralDefender || simulation.insideCentralCastle) &&
+    simulation.path.length > 0;
+  if (largeObstacleRoute && !centralGroundPathStalled) {
+    simulation.path = [];
+    simulation.pathGoalKey = "";
+    simulation.pathReplanRemaining = 0;
+    simulation.stuckDetour = null;
+    simulation.moving = false;
+    resetOffscreenStuckTracking(simulation);
+    return;
+  }
+  if ((campRoutineActive || simulation.role === "civilian") &&
+      !(largeObstacleRoute && centralGroundPathStalled)) {
     simulation.path = [];
     simulation.pathGoalKey = "";
     simulation.pathReplanRemaining = 0;
@@ -3290,7 +3831,7 @@ function updateOffscreenStuckRecovery(simulation, delta) {
     resetOffscreenStuckTracking(simulation);
     return;
   }
-  const recoveryPoint = findOffscreenRecoveryPoint(simulation);
+  const recoveryPoint = findOffscreenRecoveryPoint(simulation, centralGroundPathStalled);
   if (recoveryPoint) {
     simulation.x = recoveryPoint.x;
     simulation.z = recoveryPoint.z;
@@ -3314,7 +3855,7 @@ function updateOffscreenStuckRecovery(simulation, delta) {
   simulation.path = [];
   simulation.pathGoalKey = "";
   simulation.pathReplanRemaining = 0;
-  if (recoveryPoint && simulation.navigation) {
+  if (recoveryPoint && simulation.navigation && !largeObstacleRoute) {
     startNPCStuckDetour(
       simulation,
       simulation.goalX,
@@ -3349,10 +3890,12 @@ function resumeBlockedRangedRoute(simulation) {
   ) return;
   simulation.goalX = simulation.rangedResumeGoalX;
   simulation.goalZ = simulation.rangedResumeGoalZ;
-  simulation.route = [{
-    x: simulation.rangedResumeGoalX,
-    z: simulation.rangedResumeGoalZ,
-  }];
+  if (!(isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId)) {
+    simulation.route = [{
+      x: simulation.rangedResumeGoalX,
+      z: simulation.rangedResumeGoalZ,
+    }];
+  }
   simulation.routeIndex = 0;
   simulation.loopRoute = false;
   simulation.stationaryAtGoal = false;
@@ -3383,7 +3926,7 @@ function findRecruitmentOfficerInteriorTarget(simulation) {
       target.insideCentralCastle !== true ||
       (target.weaponType < 0 && !target.isPlayer) ||
       target.faction === "civilian" ||
-      target.faction === simulation.faction ||
+      areAlliedFactions(target.faction, simulation.faction) ||
       (target.isPlayer && !canTargetPlayer(simulation, simulation.faction, target)) ||
       isMeleeWallTarget(simulation, target) ||
       Math.abs((target.groundY ?? 0) - (simulation.groundY ?? 0)) > 0.9
@@ -3441,6 +3984,29 @@ function selectCombatTarget(simulation) {
       simulation.wallPatrolMode &&
       simulation.weaponType >= 2
     );
+  const canStartVillageHunt =
+    simulation.role === "bandit" &&
+    !simulation.occupationGarrison &&
+    !simulation.targetCastleId &&
+    (
+      simulation.faction == null ||
+      simulation.faction === "bandit" ||
+      simulation.faction === "nomad-bandit"
+    );
+  const checkingVillageHunt = canStartVillageHunt &&
+    (simulation.villageHuntActive ||
+      isWithinVillageRaidArea(simulation, simulation.villageWorkPoints));
+  const villageHuntActive = checkingVillageHunt &&
+    hasLivingVillageCivilian(combatants, simulation.villageWorkPoints);
+  if (checkingVillageHunt) {
+    simulation.villageHuntActive = villageHuntActive;
+  }
+  const suppressVillageCitizenPursuit =
+    checkingVillageHunt && !villageHuntActive;
+  const candidateSearchRadius = Math.max(
+    getCombatDetectionRange(simulation, null) + 20,
+    villageHuntActive ? 2 * VILLAGE_RAID_RADIUS : 0,
+  );
   const preferredTarget =
     simulation.enteredCity &&
     !outlyingWallRangedDefender &&
@@ -3460,18 +4026,27 @@ function selectCombatTarget(simulation) {
         ...getNearbyCombatants(
           simulation.x,
           simulation.z,
-          getCombatDetectionRange(simulation, null) + 20,
+          candidateSearchRadius,
         ).filter((target) => target.index !== preferredTarget.index),
       ]
     : getNearbyCombatants(
         simulation.x,
         simulation.z,
-        getCombatDetectionRange(simulation, null) + 20,
+        candidateSearchRadius,
       );
-    for (const target of candidates) {
+  let nearestVillageCitizen = null;
+  let nearestVillageCitizenDistance = Infinity;
+  for (const target of candidates) {
       if (isSuppressedRangedTarget(simulation, target)) continue;
       const isPreferredTarget = target.index === preferredTarget?.index;
       const citizenTarget = isBanditCitizenTarget(simulation, target);
+      if (suppressVillageCitizenPursuit && citizenTarget) continue;
+      const villageCitizenTarget = villageHuntActive &&
+        isBanditVillageHuntTarget(
+          simulation,
+          target,
+          simulation.villageWorkPoints,
+        );
       if (
         target.index === simulation.index ||
         !target.alive ||
@@ -3507,7 +4082,7 @@ function selectCombatTarget(simulation) {
           ) &&
           Math.abs((target.groundY ?? 0) - (simulation.groundY ?? 0)) > 0.9
         ) ||
-        target.faction === simulation.faction ||
+        areAlliedFactions(target.faction, simulation.faction) ||
         (target.faction === "civilian" && !citizenTarget) ||
         (
           crossesClosedOutlyingBoundary(simulation, target) &&
@@ -3544,8 +4119,16 @@ function selectCombatTarget(simulation) {
       const detectionDistance =
         getCombatTargetDetectionDistance(simulation, target);
       if (
+        !villageCitizenTarget &&
         detectionDistance > getCombatDetectionRange(simulation, target)
       ) continue;
+      if (villageCitizenTarget) {
+        if (distance < nearestVillageCitizenDistance) {
+          nearestVillageCitizen = target;
+          nearestVillageCitizenDistance = distance;
+        }
+        continue;
+      }
       const firingLock =
         isPreferredTarget &&
         target.index === simulation.rangedFiringTargetIndex &&
@@ -3567,7 +4150,7 @@ function selectCombatTarget(simulation) {
             : getNPCMeleeAttackRange(simulation.weaponType);
         const isRoadsideEncounter =
           target.targetCastleId !== simulation.targetCastleId ||
-          target.faction !== simulation.faction;
+          !areAlliedFactions(target.faction, simulation.faction);
         if (
           !isRoadsideEncounter &&
           distance > attackRange
@@ -3592,6 +4175,7 @@ function selectCombatTarget(simulation) {
       selected = target;
       bestDistance = targetDistance;
     }
+  if (!selected) selected = nearestVillageCitizen;
   if (clearWallTarget) selected = clearWallTarget;
   if (selected) {
     simulation.targetIndex = selected.index;
@@ -3608,7 +4192,27 @@ function selectCombatTarget(simulation) {
 const roadStep = { x: 0, z: 0 };
 const centralGateApproachWaypoint = { x: 0, z: 0 };
 
+function isNomadCentralSiege(simulation) {
+  return simulation.nomadBandit &&
+    (simulation.nomadInvasionMode == null ||
+      simulation.nomadInvasionMode === "central-siege") &&
+    simulation.targetCastleId === "central" &&
+    !simulation.occupationGarrison;
+}
+
+function canReuseNomadMeleeCombatPath(simulation, target) {
+  return (
+    hasNomadInvasionOrder(simulation) ||
+    isNomadCentralSiege(simulation)
+  ) &&
+    simulation.weaponType < 2 &&
+    Boolean(simulation.pathGoalKey) &&
+    simulation.path.length > 0 &&
+    Math.hypot(target.x - simulation.goalX, target.z - simulation.goalZ) <= 3;
+}
+
 function setCombatPathGoal(simulation, target) {
+  if (canReuseNomadMeleeCombatPath(simulation, target)) return;
   if (
     simulation.weaponType >= 2 &&
     !simulation.wallPatrolMode &&
@@ -3632,20 +4236,77 @@ function setCombatPathGoal(simulation, target) {
       return;
     }
   }
-  const unchangedSiegeTarget =
+  const unchangedCombatGoal =
     (
       (Boolean(simulation.targetCastleId) && !simulation.occupationGarrison) ||
-      (simulation.isCentralDefender && !simulation.homeCastleId)
+      (simulation.isCentralDefender && !simulation.homeCastleId) ||
+      hasNomadInvasionOrder(simulation)
     ) &&
     simulation.goalX === target.x &&
     simulation.goalZ === target.z;
   simulation.goalX = target.x;
   simulation.goalZ = target.z;
-  if (!unchangedSiegeTarget) simulation.pathGoalKey = "";
+  if (!unchangedCombatGoal) simulation.pathGoalKey = "";
+}
+
+function startOffscreenObstacleDetour(simulation) {
+  const job = simulation.navigation;
+  if (
+    !job ||
+    simulation.wallPatrolMode ||
+    !Number.isFinite(simulation.goalX) ||
+    !Number.isFinite(simulation.goalZ)
+  ) return false;
+  let largeObstacleRoute = false;
+  if (simulation.stuckDetour) {
+    largeObstacleRoute = isOffscreenLargeObstacleRoute(simulation);
+    if (!largeObstacleRoute) return false;
+    simulation.stuckDetour = null;
+    simulation.path = [];
+    simulation.pathGoalKey = "";
+    simulation.pathReplanRemaining = 0;
+    cancelOffscreenPath(simulation);
+  }
+  const distance = Math.hypot(
+    simulation.goalX - simulation.x,
+    simulation.goalZ - simulation.z,
+  );
+  if (distance <= 1) return false;
+  if (simulation.path.length > 0) {
+    const first = simulation.path[0];
+    if (isSegmentWalkable(job, simulation.x, simulation.z, first.x, first.z)) {
+      return false;
+    }
+    simulation.path.length = 0;
+    simulation.pathGoalKey = "";
+  }
+  const probeDistance = Math.min(6, distance);
+  const probeRatio = probeDistance / distance;
+  const probeX =
+    simulation.x + (simulation.goalX - simulation.x) * probeRatio;
+  const probeZ =
+    simulation.z + (simulation.goalZ - simulation.z) * probeRatio;
+  if (isSegmentWalkable(job, simulation.x, simulation.z, probeX, probeZ)) {
+    return false;
+  }
+  if (
+    largeObstacleRoute ||
+    isOffscreenLargeObstacleRoute(simulation)
+  ) return false;
+  const started = startNPCStuckDetour(
+    simulation,
+    simulation.goalX,
+    simulation.goalZ,
+    (x, z) =>
+      isWalkable(job, x, z, simulation.x, simulation.z) &&
+      isSegmentWalkable(job, simulation.x, simulation.z, x, z),
+  );
+  if (started) cancelOffscreenPath(simulation);
+  return started;
 }
 
 function ensurePath(simulation) {
-  if (simulation.combatTarget?.alive && !simulation.wallPatrolMode) {
+  if (simulation.combatTarget?.alive && !simulation.wallPatrolMode && !simulation.nomadOrbitActive) {
     setCombatPathGoal(simulation, simulation.combatTarget);
   }
   const sourceBypass =
@@ -3704,7 +4365,32 @@ function ensurePath(simulation) {
     simulation.path = [];
     simulation.pathGoalKey = "";
   }
+  startOffscreenObstacleDetour(simulation);
   const goalKey = `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}`;
+  const detour = simulation.stuckDetour;
+  if (
+    !simulation.wallPatrolMode &&
+    detour &&
+    detour.remaining > 0 &&
+    Math.hypot(
+      simulation.goalX - detour.goalX,
+      simulation.goalZ - detour.goalZ,
+    ) <= 4 &&
+    Math.hypot(simulation.x - detour.x, simulation.z - detour.z) >= 0.55
+  ) {
+    cancelOffscreenPath(simulation);
+    simulation.path.length = 1;
+    simulation.path[0] = detour;
+    simulation.pathGoalKey = goalKey;
+    return;
+  }
+  const pendingPath = pendingOffscreenPaths.get(simulation);
+  if (pendingPath) {
+    if (pendingPath.goalKey === goalKey && isOffscreenPathCurrent(pendingPath)) {
+      return false;
+    }
+    cancelOffscreenPath(simulation);
+  }
   const isExpedition =
     Boolean(simulation.targetCastleId) &&
     !simulation.occupationGarrison &&
@@ -3712,7 +4398,8 @@ function ensurePath(simulation) {
   const isBanditCampOrder =
     Number.isInteger(simulation.banditCampId) &&
     (simulation.banditCampMode === "village-raid" ||
-      simulation.banditCampMode === "return");
+      simulation.banditCampMode === "return") ||
+    hasNomadInvasionOrder(simulation);
   const isCentralGateApproach =
     (
       simulation.isCentralDefender ||
@@ -3748,7 +4435,7 @@ function ensurePath(simulation) {
       return;
     }
   }
-  if (simulation.wallPatrolMode) {
+  if (simulation.wallPatrolMode && !simulation.navigation?.centralWall) {
     simulation.pathGoalKey = goalKey;
     simulation.pathReplanRemaining = 0;
     simulation.groundY = simulation.groundLockedY ?? simulation.groundY;
@@ -3780,7 +4467,10 @@ function ensurePath(simulation) {
         )
       )
     )
-  ) return;
+  ) {
+    if (simulation.nomadSiegeWaitingForPath) simulation.nomadSiegeWaitingForPath = false;
+    return;
+  }
   if (
     simulation.playerRecruited &&
     simulation.aiState === "follow-player" &&
@@ -3793,8 +4483,12 @@ function ensurePath(simulation) {
   ) {
     simulation.pathReplanRemaining =
       0.5 + (Math.abs(simulation.index) % 6) * 0.25;
-    return;
+    if (isNomadCentralSiege(simulation)) {
+      simulation.nomadSiegeWaitingForPath = true;
+    }
+    return false;
   }
+  if (simulation.nomadSiegeWaitingForPath) simulation.nomadSiegeWaitingForPath = false;
   pathReplansThisTick += 1;
   if (simulation.playerRecruited && simulation.aiState === "follow-player") {
     recruitPathReplansThisTick += 1;
@@ -3809,14 +4503,34 @@ function ensurePath(simulation) {
   );
   if (
     !centralApproach &&
+    !simulation.navigation.centralWall &&
     !simulation.navigation.avoidPatrolBuildings &&
     roadWaypoint(simulation.x, simulation.z, simulation.goalX, simulation.goalZ, roadStep) &&
-    isSegmentWalkable(simulation.navigation, simulation.x, simulation.z, roadStep.x, roadStep.z)
+    isSegmentWalkable(simulation.navigation, simulation.x, simulation.z, roadStep.x, roadStep.z) &&
+    !isOffscreenLargeObstacleRoute(simulation)
   ) {
     simulation.path.push({ x: roadStep.x, z: roadStep.z });
     simulation.pathReplanRemaining = 0.5;
     return;
   }
+  const task = {
+    simulation,
+    goalKey,
+    navigation: simulation.navigation,
+    navigationRevision,
+    path: simulation.path,
+    startX: simulation.x,
+    startZ: simulation.z,
+    search: planOffscreenPath(simulation, fullDistance, isExpedition, isBanditCampOrder),
+  };
+  pendingOffscreenPaths.set(simulation, task);
+  if (runOffscreenPathSlice(task)) return;
+  offscreenPathQueue.push(task);
+  scheduleOffscreenPaths();
+  return false;
+}
+
+function* planOffscreenPath(simulation, fullDistance, isExpedition, isBanditCampOrder) {
   if (
     fullDistance > 80 &&
     (isExpedition || isBanditCampOrder) &&
@@ -3844,6 +4558,7 @@ function ensurePath(simulation) {
       simulation.pathReplanRemaining = 0.5;
       return;
     }
+    let path;
     if (isSegmentWalkable(
       job,
       simulation.x,
@@ -3851,21 +4566,28 @@ function ensurePath(simulation) {
       intermediateGoal.x,
       intermediateGoal.z,
     )) {
-      simulation.path = [intermediateGoal];
+      path = [intermediateGoal];
     } else {
-      simulation.path = findPath(
-        job,
-        true,
-      );
-      if (simulation.path.length > 0) {
-        simulation.path.push(intermediateGoal);
+      path = yield* calculatePath(job, true);
+      if (path.length > 0) {
+        const endpoint = path[path.length - 1];
+        if (isSegmentWalkable(
+          job,
+          endpoint.x,
+          endpoint.z,
+          intermediateGoal.x,
+          intermediateGoal.z,
+        )) {
+          path.push(intermediateGoal);
+        }
       }
     }
     simulation.pathReplanRemaining = 0.5;
-    if (simulation.path.length > 0) {
+    if (path.length > 0) {
+      simulation.path = path;
       pathCache.set(
         cacheKey,
-        simulation.path.map((point) => ({ ...point })),
+        path.map((point) => ({ ...point })),
       );
       if (pathCache.size > MAX_PATH_CACHE_SIZE) {
         pathCache.delete(pathCache.keys().next().value);
@@ -3887,12 +4609,20 @@ function ensurePath(simulation) {
   if (isSegmentWalkable(job, simulation.x, simulation.z, simulation.goalX, simulation.goalZ)) {
     simulation.path = [{ x: simulation.goalX, z: simulation.goalZ }];
   } else {
-    simulation.path = findPath(
-      job,
-      true,
-    );
+    simulation.path = yield* calculatePath(job, true);
     if (simulation.path.length > 0) {
-      simulation.path.push({ x: simulation.goalX, z: simulation.goalZ });
+      const endpoint = simulation.path[simulation.path.length - 1];
+      if (
+        isBanditCampOrder &&
+        simulation.aiState === "village-raid" &&
+        !isSegmentWalkable(job, endpoint.x, endpoint.z, simulation.goalX, simulation.goalZ)
+      ) {
+        return "blocked-village-raid-goal";
+      }
+      if (!job.centralWall ||
+        isSegmentWalkable(job, endpoint.x, endpoint.z, simulation.goalX, simulation.goalZ)) {
+        simulation.path.push({ x: simulation.goalX, z: simulation.goalZ });
+      }
     }
   }
   if (simulation.path.length === 0) {
@@ -3901,7 +4631,8 @@ function ensurePath(simulation) {
         ? 1.5 + (Math.abs(simulation.index) % 6) * 0.35
         : 2;
     simulation.pauseRemaining =
-      simulation.targetCastleId && !simulation.occupationGarrison
+      (simulation.targetCastleId && !simulation.occupationGarrison) ||
+      (isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId)
         ? 0
         : 2;
   } else if (isExpedition) {
@@ -3996,7 +4727,7 @@ function updateGateDuty(simulation, delta) {
   const deltaX = waypoint.x - simulation.x;
   const deltaZ = waypoint.z - simulation.z;
   const distance = Math.hypot(deltaX, deltaZ);
-  const step = Math.min(distance, simulation.speed * getNPCSpeedMultiplier(simulation) * delta);
+  const step = Math.min(distance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
   if (distance > 0.0001 && step > 0) {
     simulation.x += deltaX / distance * step;
     simulation.z += deltaZ / distance * step;
@@ -4200,8 +4931,7 @@ function findCitizenBanditThreat(simulation, range) {
   let nearestDistance = Infinity;
   for (const candidate of candidates) {
     if (
-      !candidate.alive || candidate.role !== "bandit" ||
-      candidate.faction !== "bandit" || candidate.occupationGarrison ||
+      !isCitizenBanditThreat(candidate, simulation) ||
       Math.abs((candidate.groundY ?? 0) - (simulation.groundY ?? 0)) > 0.9
     ) continue;
     const distance = Math.hypot(
@@ -4345,7 +5075,7 @@ function updateOffscreenCitizenCommute(simulation) {
       simulation.taskPhase = "travel";
       simulation.taskTimer = 0;
       simulation.villageWanderRemaining = Math.max(
-        12,
+        48,
         simulation.villageWanderRemaining || 0,
       );
       simulation.anchorX = goalX;
@@ -4356,7 +5086,7 @@ function updateOffscreenCitizenCommute(simulation) {
       simulation.path = [];
       simulation.pathGoalKey = "";
       simulation.stationaryAtGoal = false;
-      chooseWanderGoal(simulation);
+      beginOffscreenVillageHouseExit(simulation);
       return;
     }
   }
@@ -4374,15 +5104,243 @@ function updateOffscreenCitizenCommute(simulation) {
   simulation.route = [];
 }
 
+function beginOffscreenVillageHouseExit(simulation) {
+  const entry = simulation.villageReturn.entry;
+  simulation.aiState = "village-wander";
+  simulation.taskPhase = "exit-house";
+  simulation.goalX = entry.x;
+  simulation.goalZ = entry.z;
+  simulation.route = [];
+  simulation.path = [];
+  simulation.pathGoalKey = "";
+  simulation.pathReplanRemaining = 0;
+  simulation.pauseRemaining = 0;
+  simulation.stationaryAtGoal = false;
+}
+
+function startOffscreenCitizenVillageWork(simulation) {
+  const plan = createCitizenVillageWorkPlan(
+    simulation.index,
+    simulation.villageWorkCycle,
+    simulation.villageReturn.workSites,
+  );
+  simulation.villageWorkCycle = plan.cycle;
+  simulation.villageWorkType = plan.type;
+  simulation.villageWorkPhase = plan.phase;
+  simulation.villageWorkDestinationX = plan.destinationX ?? 0;
+  simulation.villageWorkDestinationZ = plan.destinationZ ?? 0;
+  simulation.villageWorkHeading = plan.heading;
+  simulation.villageWorkDestinationHeading =
+    plan.destinationHeading ?? plan.heading;
+  simulation.aiState = "village-work";
+  simulation.taskPhase = "travel";
+  simulation.taskTimer = 0;
+  simulation.goalX = plan.targetX;
+  simulation.goalZ = plan.targetZ;
+  simulation.path = [];
+  simulation.pathGoalKey = "";
+  simulation.pathReplanRemaining = 0;
+  simulation.route = [];
+  simulation.stationaryAtGoal = false;
+  simulation.moving = false;
+  queueNPCThought(
+    simulation,
+    getCitizenVillageWorkThought(plan.type, plan.phase),
+    3.2,
+    simulation.thoughtNextDisplayAt ?? 0,
+  );
+}
+
+function returnOffscreenCitizenToCastle(simulation) {
+  const target = simulation.villageReturn.castleReturn;
+  if (!target || !Number.isFinite(target.x) || !Number.isFinite(target.z)) {
+    throw new Error("Offscreen village citizen return requires a castle gate target.");
+  }
+  simulation.aiState = "travel-castle";
+  simulation.taskPhase = "travel";
+  simulation.goalX = target.x;
+  simulation.goalZ = target.z;
+  simulation.path = [];
+  simulation.pathGoalKey = "";
+  simulation.pathReplanRemaining = 0;
+  simulation.route = [];
+  simulation.stationaryAtGoal = false;
+  simulation.moving = false;
+}
+
+function updateOffscreenCitizenWork(simulation, delta) {
+  if (
+    simulation.role !== "civilian" ||
+    simulation.profession !== "citizen" ||
+    !simulation.villageReturn?.workSites
+  ) return false;
+
+  if (simulation.aiState === "village-wander") {
+    if (simulation.taskPhase === "exit-house") {
+      if (Math.hypot(
+        simulation.goalX - simulation.x,
+        simulation.goalZ - simulation.z,
+      ) > 0.3) return false;
+      simulation.taskPhase = "rest";
+      simulation.taskTimer = Math.max(2, simulation.taskTimer || 0);
+      simulation.path = [];
+      simulation.pathGoalKey = "";
+      simulation.moving = false;
+      return true;
+    }
+    if (simulation.taskPhase !== "act" && simulation.taskPhase !== "rest") {
+      return false;
+    }
+    simulation.taskTimer = Math.max(
+      0,
+      (simulation.taskTimer ?? 0) - delta,
+    );
+    simulation.villageWanderRemaining = Math.max(
+      0,
+      (simulation.villageWanderRemaining || 0) - delta,
+    );
+    simulation.moving = false;
+    if (simulation.taskTimer > 0) return true;
+    if (simulation.villageWanderRemaining <= 0) {
+      returnOffscreenCitizenToCastle(simulation);
+      return true;
+    }
+    startOffscreenCitizenVillageWork(simulation);
+    return true;
+  }
+
+  if (simulation.aiState !== "village-work") return false;
+  simulation.villageWanderRemaining = Math.max(
+    0,
+    (simulation.villageWanderRemaining || 0) - delta,
+  );
+  if (
+    simulation.taskPhase === "travel" &&
+    Math.hypot(
+      simulation.goalX - simulation.x,
+      simulation.goalZ - simulation.z,
+    ) <= (
+      simulation.villageWorkType === "sack" &&
+      simulation.villageWorkPhase === "pickup"
+        ? CITIZEN_SACK_PICKUP_ARRIVAL_DISTANCE
+        : 0.65
+    )
+  ) {
+    simulation.taskPhase = "act";
+    simulation.taskTimer = simulation.villageWorkType === "sack"
+      ? simulation.villageWorkPhase === "pickup"
+        ? CITIZEN_VILLAGE_WORK_DURATION.sackPickup
+        : CITIZEN_VILLAGE_WORK_DURATION.sackDelivery
+      : CITIZEN_VILLAGE_WORK_DURATION[simulation.villageWorkType];
+    simulation.heading = turnTowardCitizenVillageWork(
+      simulation.heading,
+      simulation.villageWorkHeading,
+      delta,
+    );
+    simulation.path = [];
+    simulation.pathGoalKey = "";
+    simulation.moving = false;
+    queueNPCThought(
+      simulation,
+      getCitizenVillageWorkThought(
+        simulation.villageWorkType,
+        simulation.villageWorkType === "sack" &&
+          simulation.villageWorkPhase === "deliver"
+          ? "deliver"
+          : "act",
+      ),
+      3.2,
+      simulation.thoughtNextDisplayAt ?? 0,
+    );
+    return true;
+  }
+  if (simulation.taskPhase !== "act") return false;
+  simulation.heading = turnTowardCitizenVillageWork(
+    simulation.heading,
+    simulation.villageWorkHeading,
+    delta,
+  );
+  simulation.taskTimer = Math.max(
+    0,
+    (simulation.taskTimer ?? 0) - delta,
+  );
+  simulation.moving = false;
+  if (simulation.taskTimer > 0) return true;
+  if (
+    simulation.villageWorkType === "sack" &&
+    simulation.villageWorkPhase === "pickup"
+  ) {
+    simulation.villageWorkPhase = "deliver";
+    simulation.villageWorkHeading =
+      simulation.villageWorkDestinationHeading;
+    simulation.taskPhase = "travel";
+    simulation.goalX = simulation.villageWorkDestinationX;
+    simulation.goalZ = simulation.villageWorkDestinationZ;
+    simulation.path = [];
+    simulation.pathGoalKey = "";
+    simulation.pathReplanRemaining = 0;
+    queueNPCThought(
+      simulation,
+      getCitizenVillageWorkThought("sack", "deliver"),
+      3.2,
+      simulation.thoughtNextDisplayAt ?? 0,
+    );
+    return true;
+  }
+
+  simulation.villageWorkType = null;
+  simulation.villageWorkPhase = null;
+  if (simulation.villageWanderRemaining <= 0) {
+    returnOffscreenCitizenToCastle(simulation);
+  } else {
+    simulation.aiState = "village-wander";
+    simulation.taskPhase = "rest";
+    simulation.taskTimer = 2.8;
+    simulation.goalX = simulation.x;
+    simulation.goalZ = simulation.z;
+    queueNPCThought(
+      simulation,
+      "工作先告一段落，歇口氣再接著忙。",
+      2.8,
+      simulation.thoughtNextDisplayAt ?? 0,
+    );
+  }
+  return true;
+}
+
 function hasManagedCitizenGoal(simulation) {
   return simulation.role === "civilian" &&
     (
       simulation.aiState === "travel-village" ||
+      simulation.aiState === "village-work" ||
+      simulation.aiState === "travel-castle" ||
+      simulation.aiState === "gate-closed-return" ||
+      simulation.refugeState === "outside" ||
+      (
+        simulation.aiState === "village-wander" &&
+        simulation.taskPhase === "exit-house"
+      ) ||
       (
         simulation.refugeState === "shelter" &&
-        simulation.aiState === "castle-wander"
+        (simulation.aiState === "castle-wander" || simulation.aiState === "flee")
       )
     );
+}
+
+function findVisibleCentralRefugeEnemy(simulation, range, gate) {
+  for (const candidate of combatants) {
+    if (!isCentralRefugeEnemy(candidate) ||
+        Math.abs(candidate.x) >= gate.insideHalfExtent ||
+        Math.abs(candidate.z) >= gate.insideHalfExtent) continue;
+    const distance = Math.hypot(
+      candidate.x - simulation.x,
+      (candidate.groundY ?? 0) - (simulation.groundY ?? 0),
+      candidate.z - simulation.z,
+    );
+    if (distance <= range + (candidate.visibilityRange ?? 0) &&
+        hasLineOfSight(simulation, candidate)) return candidate;
+  }
+  return null;
 }
 
 function updateCitizenRefuge(simulation, delta) {
@@ -4391,13 +5349,25 @@ function updateCitizenRefuge(simulation, delta) {
   if (
     !simulation.alive ||
     simulation.role !== "civilian" ||
-    simulation.refugeCastleId !== "central" ||
     !gate ||
-    (!simulation.refugeState && (simulation.profession !== "citizen" || !village))
+    (!simulation.refugeState && (simulation.profession !== "citizen" || !village)) ||
+    (simulation.refugeCastleId !== "central" &&
+      (simulation.homeCastleId || simulation.profession !== "citizen"))
   ) return false;
 
   const threat = findCitizenBanditThreat(simulation, simulation.visionRange ?? gate.threatRange);
+  if (simulation.refugeCastleId !== "central" && threat?.faction !== "nomad-bandit") return false;
   if (threat) leaveCitizenFireSeat(simulation);
+  if (
+    threat && simulation.refugeState !== "outside" &&
+    Math.abs(simulation.x) < gate.insideHalfExtent &&
+    Math.abs(simulation.z) < gate.insideHalfExtent
+  ) {
+    simulation.refugeCastleId = "central";
+    simulation.refugeState = "shelter";
+    simulation.refugeSafeTimer = 0;
+    return false;
+  }
   if (threat && !simulation.refugeState) {
     if (simulation.aiState !== "flee") {
       simulation.fleeSpeedMultiplier =
@@ -4415,6 +5385,79 @@ function updateCitizenRefuge(simulation, delta) {
   if (!simulation.refugeState) return false;
 
   if (
+    simulation.profession === "citizen" &&
+    simulation.refugeState !== "outside" &&
+    (simulation.refugeState === "flee" || threat?.faction === "nomad-bandit") &&
+    findVisibleCentralRefugeEnemy(simulation, simulation.visionRange ?? gate.threatRange, gate)
+  ) {
+    simulation.refugeState = "outside";
+    simulation.centralRefugeAreaUnsafe = true;
+    simulation.refugeEscapeGoalReady = false;
+    simulation.refugeEscapeRetry = 0;
+    simulation.refugeEscapeWarning = false;
+    simulation.route = [];
+    simulation.path = [];
+    simulation.pathGoalKey = "";
+    simulation.pathReplanRemaining = 0;
+  }
+  if (simulation.refugeState === "outside") {
+    if (simulation.centralRefugeAreaUnsafe === false) {
+      simulation.refugeState = null;
+      simulation.refugeEscapeGoalReady = false;
+      simulation.refugeSafeTimer = 0;
+      simulation.fleeTargetIndex = -1;
+      simulation.targetIndex = -1;
+      simulation.aiState = "travel-village";
+      simulation.commutePhase = "village";
+      simulation.taskPhase = "travel";
+      simulation.goalX = village.entry.x;
+      simulation.goalZ = village.entry.z;
+      simulation.route = [];
+      simulation.path = [];
+      simulation.pathGoalKey = "";
+      simulation.pathReplanRemaining = 0;
+      simulation.pauseRemaining = 0;
+      simulation.stationaryAtGoal = false;
+      return false;
+    }
+    simulation.aiState = "flee";
+    simulation.refugeEscapeRetry = Math.max(0, (simulation.refugeEscapeRetry ?? 0) - delta);
+    if (!simulation.refugeEscapeGoalReady && simulation.refugeEscapeRetry <= 0) {
+      if (simulation.navigation && chooseCitizenEscapePoint(
+        simulation.villageWorkPoints, gate.castleThreatRadius, world.halfExtent,
+        () => randomFor(simulation),
+        (x, z) => isWalkable(simulation.navigation, x, z),
+        citizenEscapePoint,
+      )) {
+        simulation.goalX = citizenEscapePoint.x;
+        simulation.goalZ = citizenEscapePoint.z;
+        simulation.refugeEscapeGoalReady = true;
+        simulation.refugeEscapeWarning = false;
+        simulation.route = [];
+        simulation.path = [];
+        simulation.pathGoalKey = "";
+        simulation.pathReplanRemaining = 0;
+      } else {
+        simulation.refugeEscapeRetry = 1;
+        if (!simulation.refugeEscapeWarning) {
+          console.warn("Offscreen citizen could not find a walkable outside refuge.", simulation.index);
+          simulation.refugeEscapeWarning = true;
+        }
+      }
+    }
+    simulation.pauseRemaining = 0;
+    simulation.stationaryAtGoal = true;
+    if (!simulation.refugeEscapeGoalReady ||
+        Math.hypot(simulation.goalX - simulation.x, simulation.goalZ - simulation.z) <= 0.8) {
+      simulation.moving = false;
+      simulation.movementState = "idle";
+      return true;
+    }
+    simulation.movementState = getNPCMovementState(simulation);
+    return false;
+  }
+
+  if (
     Math.abs(simulation.x) < gate.insideHalfExtent &&
     Math.abs(simulation.z) < gate.insideHalfExtent
   ) {
@@ -4426,8 +5469,7 @@ function updateCitizenRefuge(simulation, delta) {
     if (!unsafe && village?.home) {
       for (const candidate of getNearbyCombatants(village.home.x, village.home.z, 60)) {
         if (
-          candidate.alive && candidate.role === "bandit" &&
-          candidate.faction === "bandit" && !candidate.occupationGarrison &&
+          isCitizenBanditThreat(candidate, simulation) &&
           Math.hypot(candidate.x - village.home.x, candidate.z - village.home.z) <= 60
         ) {
           unsafe = true;
@@ -4508,8 +5550,10 @@ function updateCitizenRefuge(simulation, delta) {
 
 function updateCitizenFlee(simulation) {
   if (
-    !simulation.alive || simulation.role !== "civilian" || simulation.refugeState ||
-    (simulation.refugeCastleId === "central" && simulation.refugeGate && simulation.villageReturn)
+    !simulation.alive || simulation.role !== "civilian" ||
+    (simulation.refugeState && simulation.refugeState !== "shelter") ||
+    (!simulation.refugeState && simulation.refugeCastleId === "central" &&
+      simulation.refugeGate && simulation.villageReturn)
   ) return;
   const threat = findCitizenBanditThreat(simulation, simulation.visionRange ?? 28);
   if (!threat) {
@@ -4528,8 +5572,13 @@ function updateCitizenFlee(simulation) {
   const dx = simulation.x - threat.x;
   const dz = simulation.z - threat.z;
   const distance = Math.hypot(dx, dz) || 1;
-  const goalX = simulation.x + dx / distance * 8;
-  const goalZ = simulation.z + dz / distance * 8;
+  let goalX = simulation.x + dx / distance * 8;
+  let goalZ = simulation.z + dz / distance * 8;
+  if (simulation.refugeState === "shelter" && simulation.refugeGate) {
+    const limit = simulation.refugeGate.insideHalfExtent - 0.9;
+    goalX = Math.max(-limit, Math.min(limit, goalX));
+    goalZ = Math.max(-limit, Math.min(limit, goalZ));
+  }
   leaveCitizenFireSeat(simulation);
   if (simulation.aiState !== "flee") {
     simulation.fleeSpeedMultiplier =
@@ -4550,7 +5599,76 @@ function updateCitizenFlee(simulation) {
   simulation.taskPhase = "travel";
 }
 
+function resolvePendingCentralCitizenAttack(simulation, delta) {
+  if (
+    simulation.role !== "bandit" || simulation.insideCentralCastle !== true ||
+    !(simulation.attackTimer > 0) || simulation.attackResolved ||
+    !(simulation.attackTargetIndex >= 0)
+  ) return false;
+  const handoffTarget = simulation.combatTarget?.index === simulation.attackTargetIndex
+    ? simulation.combatTarget
+    : null;
+  const target = combatantsByIndex.get(simulation.attackTargetIndex) ??
+    (!hasCombatantSnapshot ? handoffTarget : null);
+  if (!isBanditCitizenTarget(simulation, target) &&
+      !isBanditCitizenTarget(simulation, handoffTarget)) return false;
+  const continuePursuit = simulation.weaponType < 2 && target?.alive &&
+    target.insideCentralCastle === true &&
+    canMoveWhileMeleeAttacking(
+      simulation,
+      simulations.get(target.index) ?? target,
+    );
+  if (!continuePursuit) {
+    simulation.actionCooldown = Math.max(0, simulation.actionCooldown - delta);
+  }
+  simulation.attackTimer = Math.max(0, simulation.attackTimer - delta);
+  if (simulation.attackTimer > runtimeTuning.npcAttackDuration * 0.5) {
+    return continuePursuit ? "continue" : "handled";
+  }
+  simulation.attackResolved = true;
+  simulation.attackTargetIndex = -1;
+  if (!target?.alive || target.insideCentralCastle !== true) {
+    simulation.moving = false;
+    return "handled";
+  }
+  const dx = target.x - simulation.x;
+  const dz = target.z - simulation.z;
+  const distance = Math.hypot(dx, dz);
+  const forward = distance <= 0.001 ||
+    (dx * -Math.sin(simulation.heading) + dz * -Math.cos(simulation.heading)) / distance >= -0.001;
+  const inRange = simulation.weaponType >= 2
+    ? distance <= getCombatVisionRange(simulation, target) && hasClearRangedShot(simulation, target)
+    : distance <= getNPCMeleeAttackRange(simulation.weaponType) +
+        (simulation.weaponType === 1 ? 0.1 : 0) &&
+      Math.abs((target.groundY ?? 0) - (simulation.groundY ?? 0)) <= 0.9 &&
+      (simulation.weaponType !== 1 || distance <= 1.9 || hasLineOfSight(simulation, target));
+  if (forward && inRange && !crossesClosedGateGeometry(simulation, target)) {
+    simulation.action = target;
+  }
+  if (continuePursuit) return "continue";
+  simulation.moving = false;
+  return "handled";
+}
+
 function updateSimulation(simulation, delta) {
+  if (
+    simulation.targetCastleId === "central" &&
+    simulation.faction !== simulation.centralCastleFaction &&
+    areAlliedFactions(simulation.faction, simulation.centralCastleFaction)
+  ) {
+    simulation.targetCastleId = null;
+    simulation.castleTarget = null;
+    simulation.centralPostCombatPending = false;
+    simulation.centralPostCombatOrder = false;
+    simulation.structureAction = null;
+    if (!simulation.combatActive) {
+      simulation.aiState = "guard";
+      simulation.goalX = simulation.x;
+      simulation.goalZ = simulation.z;
+      simulation.path = [];
+      simulation.pathGoalKey = "";
+    }
+  }
   if (simulation.playerRecruited) {
     simulation.gateAttackCooldown = Math.max(0, (simulation.gateAttackCooldown ?? 0) - delta);
   }
@@ -4564,22 +5682,33 @@ function updateSimulation(simulation, delta) {
   }
   if (simulation.guardTimer > 0) beginNPCGuard(simulation, simulation.guardTimer);
   simulation.guardTimer = Math.max(0, (simulation.guardTimer || 0) - delta);
+  const pendingCitizenAttack = resolvePendingCentralCitizenAttack(simulation, delta);
+  if (pendingCitizenAttack === "handled") return;
   if (updateOffscreenRecruitRockDefense(simulation, delta)) return;
   if (updateCitizenRefuge(simulation, delta)) return;
   updateCitizenFlee(simulation);
   updateOffscreenCitizenCommute(simulation);
+  if (updateOffscreenCitizenWork(simulation, delta)) return;
   const campRoutineActive =
     Number.isInteger(simulation.banditCampId) &&
     simulation.banditCampMode === "camp";
   const campNonCastleOrder =
     Number.isInteger(simulation.banditCampId) &&
     (simulation.banditCampMode === "village-raid" ||
-      simulation.banditCampMode === "return");
+      simulation.banditCampMode === "return") ||
+    hasNomadInvasionOrder(simulation);
   const previousAiState = simulation.aiState;
   const previousGoalX = simulation.goalX;
   const previousGoalZ = simulation.goalZ;
-  if (campNonCastleOrder && !setBanditCampOrderGoal(simulation)) {
-    throw new Error("Bandit camp order requires a finite destination.");
+  const nomadInvasionOrder = hasNomadInvasionOrder(simulation);
+  if (
+    campNonCastleOrder &&
+    !(nomadInvasionOrder && (simulation.combatActive || simulation.combatTarget)) &&
+    !(nomadInvasionOrder
+      ? setNomadInvasionOrderGoal(simulation)
+      : setBanditCampOrderGoal(simulation))
+  ) {
+    throw new Error("Non-castle raid requires a finite destination.");
   }
   const outsideCentralGate =
     simulation.departingSource &&
@@ -4592,7 +5721,7 @@ function updateSimulation(simulation, delta) {
   if (simulation.centralPostCombatPending) {
     const terrainHeight =
       simulation.faction !== "lord" &&
-      simulation.faction !== simulation.centralCastleFaction &&
+      !areAlliedFactions(simulation.faction, simulation.centralCastleFaction) &&
       !simulation.centralPostCombatOrder &&
       simulation.navigation
       ? sampleTerrainHeight(
@@ -4686,7 +5815,7 @@ function updateSimulation(simulation, delta) {
             target.alive &&
             (simulation.profession !== "recruiter" || target.insideCentralCastle === true) &&
             (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-            target.faction !== simulation.faction &&
+            !areAlliedFactions(target.faction, simulation.faction) &&
             !isMeleeWallTarget(simulation, target) &&
             !isOutsideOutlyingWallTarget(simulation, target) &&
             !isCentralGroundExitBlocked(simulation, target),
@@ -4708,7 +5837,7 @@ function updateSimulation(simulation, delta) {
         .filter((target) =>
           target.alive &&
           (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-          target.faction !== simulation.faction &&
+          !areAlliedFactions(target.faction, simulation.faction) &&
           target.faction !== "civilian" &&
           target.weaponType >= 0 &&
           !isMeleeWallTarget(simulation, target) &&
@@ -4734,7 +5863,7 @@ function updateSimulation(simulation, delta) {
         .filter((target) =>
           target.alive &&
           (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-          target.faction !== simulation.faction &&
+          !areAlliedFactions(target.faction, simulation.faction) &&
           target.faction !== "civilian" &&
           target.weaponType >= 0 &&
           isOutlyingGarrisonTarget(simulation.sourceCastleId, target) &&
@@ -4809,7 +5938,7 @@ function updateSimulation(simulation, delta) {
       );
       return;
     }
-    const step = Math.min(guardDistance, simulation.speed * getNPCSpeedMultiplier(simulation) * delta);
+    const step = Math.min(guardDistance, getNPCTravelSpeed(simulation, simulation.speed) * delta);
     simulation.x += guardDeltaX / guardDistance * step;
     simulation.z += guardDeltaZ / guardDistance * step;
     simulation.heading = Math.atan2(
@@ -4848,7 +5977,7 @@ function updateSimulation(simulation, delta) {
           .filter((target) =>
             target.alive &&
             (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-            target.faction !== simulation.faction &&
+            !areAlliedFactions(target.faction, simulation.faction) &&
             target.faction !== "civilian" &&
             target.weaponType >= 0 &&
             !isMeleeWallTarget(simulation, target) &&
@@ -4898,7 +6027,7 @@ function updateSimulation(simulation, delta) {
     simulation.targetCastleId === "central" &&
     !simulation.departingSource &&
     simulation.faction !== "civilian" &&
-    simulation.faction !== simulation.centralCastleFaction
+    !areAlliedFactions(simulation.faction, simulation.centralCastleFaction)
   ) {
     simulation.expeditionSourceBypassComplete = true;
     simulation.combatMode = "attack-castle";
@@ -4984,7 +6113,7 @@ function updateSimulation(simulation, delta) {
     combatants.some((target) =>
       target.alive &&
       (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-      target.faction !== simulation.faction &&
+      !areAlliedFactions(target.faction, simulation.faction) &&
       isOutlyingGarrisonTarget(simulation.homeCastleId, target) &&
       target.insideOutlyingCastleIds?.includes(simulation.homeCastleId)
     );
@@ -4994,7 +6123,7 @@ function updateSimulation(simulation, delta) {
     combatants.some((target) =>
       target.alive &&
       (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-      target.faction !== simulation.faction &&
+      !areAlliedFactions(target.faction, simulation.faction) &&
       (target.targetCastleId === "central" || target.playerRecruited === true) &&
       target.insideCentralCastle === true
     );
@@ -5024,7 +6153,7 @@ function updateSimulation(simulation, delta) {
           .filter((target) =>
             target.alive &&
             (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-            target.faction !== simulation.faction &&
+            !areAlliedFactions(target.faction, simulation.faction) &&
             target.weaponType >= 0 &&
             target.targetCastleId === simulation.homeCastleId &&
             !target.insideOutlyingCastleIds?.includes(
@@ -5063,7 +6192,7 @@ function updateSimulation(simulation, delta) {
           .filter((target) =>
             target.alive &&
             (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-            target.faction !== simulation.faction &&
+            !areAlliedFactions(target.faction, simulation.faction) &&
             target.weaponType >= 0 &&
             !isMeleeWallTarget(simulation, target) &&
             Math.abs(
@@ -5095,7 +6224,7 @@ function updateSimulation(simulation, delta) {
         .filter((target) =>
           target.alive &&
           (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-          target.faction !== simulation.faction &&
+          !areAlliedFactions(target.faction, simulation.faction) &&
           !isMeleeWallTarget(simulation, target) &&
           (
             (
@@ -5137,8 +6266,10 @@ function updateSimulation(simulation, delta) {
     ) {
       restoreGarrisonPatrolRoute(simulation);
     }
-    simulation.stationaryAtGoal = false;
-    simulation.pauseRemaining = 0;
+    if (!isNomadOccupationGroundPatrol(simulation)) {
+      simulation.stationaryAtGoal = false;
+      simulation.pauseRemaining = 0;
+    }
     simulation.aiState = simulation.wallPatrolMode
       ? (
           simulation.homeCastleId
@@ -5157,6 +6288,9 @@ function updateSimulation(simulation, delta) {
   simulation.thinkTimer = Math.max(0, (simulation.thinkTimer ?? 0) - delta);
   simulation.actionCooldown = Math.max(0, simulation.actionCooldown - delta);
   simulation.pauseRemaining = Math.max(0, simulation.pauseRemaining - delta);
+  if (isNomadOccupationGroundPatrol(simulation)) {
+    simulation.garrisonTargetPause = simulation.pauseRemaining;
+  }
   if (
     simulation.aiState === "travel-castle" &&
     simulation.villageGateClosed &&
@@ -5202,13 +6336,12 @@ function updateSimulation(simulation, delta) {
       simulation.aiState = "village-wander";
       simulation.taskPhase = "travel";
       simulation.villageWanderRemaining = Math.max(
-        12,
+        48,
         simulation.villageWanderRemaining || 0,
       );
       simulation.anchorX = home.x;
       simulation.anchorZ = home.z;
-      chooseWanderGoal(simulation);
-      simulation.pauseRemaining = 0;
+      beginOffscreenVillageHouseExit(simulation);
     } else {
       if (simulation.goalX !== target.x || simulation.goalZ !== target.z) {
         simulation.path = [];
@@ -5348,8 +6481,10 @@ function updateSimulation(simulation, delta) {
       simulation.pathGoalKey = "";
     }
     simulation.pauseRemaining = 0;
-    simulation.goalX = retaliationTarget.x;
-    simulation.goalZ = retaliationTarget.z;
+    if (!canReuseNomadMeleeCombatPath(simulation, retaliationTarget)) {
+      simulation.goalX = retaliationTarget.x;
+      simulation.goalZ = retaliationTarget.z;
+    }
     if (
       simulation.wallPatrolMode &&
       simulation.weaponType < 2 &&
@@ -5369,6 +6504,7 @@ function updateSimulation(simulation, delta) {
   }
   const hasRangedCombatLock = Boolean(lockedCombatTarget);
   if (hasRangedCombatLock) {
+    if (!exitOffscreenRecruitmentSeat(simulation)) return;
     if (
       simulation.aiState === "soldier-eat" &&
       !interruptOffscreenSoldierMeal(simulation)
@@ -5469,7 +6605,7 @@ function updateSimulation(simulation, delta) {
     target.isCentralAttacker &&
     !target.enteredCity &&
     !target.insideCentralCastle &&
-    target.faction !== simulation.faction &&
+    !areAlliedFactions(target.faction, simulation.faction) &&
     Math.hypot(
       target.x - simulation.x,
       target.z - simulation.z,
@@ -5510,7 +6646,7 @@ function updateSimulation(simulation, delta) {
       .filter((target) =>
         target.alive &&
         (!target.isPlayer || canTargetPlayer(simulation, simulation.faction, target)) &&
-        target.faction !== simulation.faction &&
+        !areAlliedFactions(target.faction, simulation.faction) &&
         target.faction !== "civilian" &&
         !crossesClosedGateGeometry(simulation, target) &&
         Math.hypot(
@@ -5573,6 +6709,73 @@ function updateSimulation(simulation, delta) {
           lockedCombatTarget ??
           selectCombatTarget(simulation)
         );
+  const selectedTargetDistance = selectedCombatTarget
+    ? Math.hypot(
+        selectedCombatTarget.x - simulation.x,
+        selectedCombatTarget.z - simulation.z,
+      )
+    : Infinity;
+  if (
+    selectedCombatTarget && simulation.nomadBandit &&
+    simulation.mount?.phase === "mounted" &&
+    simulation.primaryWeaponType === 3 && simulation.weaponType !== 3 &&
+    selectedTargetDistance > NPC_RANGED_MELEE_SWITCH_DISTANCE
+  ) {
+    simulation.weaponType = 3;
+    simulation.pendingSidearm = false;
+    simulation.attackTimer = 0;
+    simulation.attackResolved = true;
+    simulation.attackTargetIndex = -1;
+  }
+  if (
+    shouldSwitchRangedNPCToMelee(
+      simulation.primaryWeaponType,
+      simulation.weaponType,
+      selectedTargetDistance,
+    )
+  ) {
+    simulation.weaponType = 0;
+    simulation.pendingSidearm = false;
+    simulation.rangedDrawTimer = 0;
+    simulation.rangedFiringActive = false;
+    simulation.rangedFiringTargetIndex = -1;
+    simulation.rangedAdvanceTimer = 0;
+    simulation.rangedAdvanceTargetIndex = -1;
+    simulation.rangedAdvanceUntilClear = false;
+    simulation.attackTimer = 0;
+    simulation.attackResolved = true;
+    simulation.attackTargetIndex = -1;
+    simulation.attackCooldown = Math.max(simulation.attackCooldown, 0.15);
+  } else if (
+    selectedCombatTarget &&
+    simulation.primaryWeaponType >= 2 &&
+    simulation.weaponType === 0 &&
+    selectedTargetDistance > NPC_RANGED_MELEE_SWITCH_DISTANCE &&
+    (
+      Math.abs(
+        (selectedCombatTarget.groundY ?? 0) - (simulation.groundY ?? 0),
+      ) > 0.9 ||
+      selectedTargetDistance >= 4.2
+    )
+  ) {
+    simulation.weaponType = simulation.primaryWeaponType;
+    simulation.pendingSidearm = false;
+    simulation.rangedDrawTimer = 0;
+  }
+  const nomadMountedArcher =
+    simulation.nomadBandit &&
+    simulation.mount?.phase === "mounted" &&
+    simulation.weaponType === 3;
+  if (
+    nomadMountedArcher && simulation.attackTimer > 0 &&
+    !simulation.attackResolved &&
+    selectedCombatTarget?.index !== simulation.attackTargetIndex
+  ) {
+    simulation.attackTimer = 0;
+    simulation.attackResolved = true;
+    simulation.attackTargetIndex = -1;
+  }
+  if (selectedCombatTarget && !exitOffscreenRecruitmentSeat(simulation)) return;
   if (
     selectedCombatTarget &&
     simulation.homeCastleId &&
@@ -5603,7 +6806,7 @@ function updateSimulation(simulation, delta) {
     simulation.retaliationTimer = 0;
     simulation.combatActive = false;
   }
-  if (isSuppressedRangedTarget(simulation, selectedCombatTarget)) {
+  if (!nomadMountedArcher && isSuppressedRangedTarget(simulation, selectedCombatTarget)) {
     selectedCombatTarget = null;
     simulation.combatTarget = null;
     simulation.targetIndex = -1;
@@ -5629,6 +6832,56 @@ function updateSimulation(simulation, delta) {
     simulation.rangedBlockedTimer = 0;
     simulation.rangedBlockedTargetIndex = -1;
   }
+  if (
+    simulation.nomadBandit &&
+    prepareNomadArcherRetreat(
+      simulation, selectedCombatTarget, delta, findOffscreenNomadRetreatPosition,
+    )
+  ) {
+    simulation.nomadOrbitActive = false;
+    simulation.combatTarget = selectedCombatTarget;
+    simulation.targetIndex = selectedCombatTarget.index;
+    simulation.actionTargetIndex = selectedCombatTarget.index;
+    simulation.combatActive = true;
+    simulation.aiState = "engage";
+    if (moveOffscreenRangedFiringPosition(simulation, selectedCombatTarget, delta)) {
+      resolveOffscreenNomadPendingShot(simulation, selectedCombatTarget, delta);
+      return;
+    }
+    simulation.nomadRetreatActive = false;
+    simulation.rangedFiringActive = false;
+  }
+  if (nomadMountedArcher && selectedCombatTarget) {
+    simulation.nomadRetreatActive = false;
+    const blocked = Math.hypot(
+      selectedCombatTarget.x - simulation.x,
+      selectedCombatTarget.z - simulation.z,
+    ) <= getCombatVisionRange(simulation, selectedCombatTarget) &&
+      !hasClearRangedShot(simulation, selectedCombatTarget);
+    if (prepareNomadArcherFiringPosition(
+      simulation, selectedCombatTarget, delta, blocked, findOffscreenRangedFiringPosition,
+    )) {
+      simulation.combatTarget = selectedCombatTarget;
+      simulation.targetIndex = selectedCombatTarget.index;
+      simulation.actionTargetIndex = selectedCombatTarget.index;
+      simulation.combatActive = true;
+      simulation.aiState = "engage";
+      if (moveOffscreenRangedFiringPosition(simulation, selectedCombatTarget, delta)) {
+        return;
+      }
+      simulation.rangedFiringActive = false;
+      simulation.rangedFiringTargetIndex = -1;
+    }
+    updateOffscreenNomadArcherOrbit(simulation, selectedCombatTarget, delta);
+    return;
+  }
+  if (nomadMountedArcher && !selectedCombatTarget) {
+    simulation.rangedFiringActive = false;
+    simulation.rangedFiringTargetIndex = -1;
+    simulation.rangedBlockedTimer = 0;
+    simulation.rangedBlockedTargetIndex = -1;
+  }
+  simulation.nomadOrbitActive = false;
   const rangedShotBlocked = Boolean(
     selectedCombatTarget &&
     simulation.weaponType >= 2 &&
@@ -5732,10 +6985,12 @@ function updateSimulation(simulation, delta) {
       if (!restoreGarrisonPatrolRoute(simulation)) {
         simulation.goalX = simulation.playerCombatResumeGoalX;
         simulation.goalZ = simulation.playerCombatResumeGoalZ;
-        simulation.route = [{
-          x: simulation.goalX,
-          z: simulation.goalZ,
-        }];
+        if (!(isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId)) {
+          simulation.route = [{
+            x: simulation.goalX,
+            z: simulation.goalZ,
+          }];
+        }
         simulation.routeIndex = 0;
         simulation.loopRoute = false;
         simulation.stationaryAtGoal = false;
@@ -5843,6 +7098,11 @@ function updateSimulation(simulation, delta) {
         simulation.castleTarget.z - simulation.z,
       ) <= simulation.castleTarget.attackRadius,
   });
+  const movingNomadArcher =
+    simulation.nomadBandit &&
+    simulation.mount?.phase === "mounted" &&
+    simulation.weaponType === 3;
+  let meleeApproachLimit = Infinity;
 
   if (simulation.enteredCity) {
     const combatTarget = selectedCombatTarget;
@@ -5863,8 +7123,18 @@ function updateSimulation(simulation, delta) {
       const clearShot = simulation.weaponType >= 2
         ? hasClearRangedShot(simulation, combatTarget)
         : hasLineOfSight(simulation, combatTarget);
+      const holdMeleeRange =
+        simulation.weaponType < 2 &&
+        !canMoveWhileMeleeAttacking(
+          simulation,
+          simulations.get(combatTarget.index) ?? combatTarget,
+        );
+      meleeApproachLimit = holdMeleeRange
+        ? Math.max(0, distance - attackRange)
+        : Infinity;
       if (simulation.wallPatrolMode) simulation.pauseRemaining = 0;
       if (
+        !pendingCitizenAttack &&
         distance <= attackRange &&
         (simulation.weaponType >= 2 ||
           Math.abs((combatTarget.groundY ?? 0) - (simulation.groundY ?? 0)) <= 0.9) &&
@@ -5879,10 +7149,32 @@ function updateSimulation(simulation, delta) {
         simulation.actionCooldown =
           simulation.weaponType >= 2 ? 1.8 : 0.9;
         simulation.action = combatTarget;
+        if (
+          !movingNomadArcher &&
+          (
+            simulation.weaponType >= 2 ||
+            (
+              holdMeleeRange &&
+              distance <= attackRange
+            )
+          )
+        ) {
+          simulation.moving = false;
+          return;
+        }
+      }
+      if (
+        !movingNomadArcher &&
+        holdMeleeRange &&
+        distance <= attackRange
+      ) {
         simulation.moving = false;
+        simulation.path.length = 0;
+        simulation.pathGoalKey = "";
         return;
       }
       if (
+        !movingNomadArcher &&
         simulation.targetCastleId &&
         !simulation.occupationGarrison &&
         simulation.weaponType >= 2 &&
@@ -5892,6 +7184,7 @@ function updateSimulation(simulation, delta) {
         updateRangedAimStall(simulation, combatTarget, delta);
       }
       if (
+        !movingNomadArcher &&
         simulation.targetCastleId &&
         !simulation.occupationGarrison &&
         simulation.weaponType >= 2 &&
@@ -5905,6 +7198,7 @@ function updateSimulation(simulation, delta) {
       }
       if (
         distance > attackRange ||
+        (simulation.weaponType < 2 && !holdMeleeRange) ||
         (simulation.weaponType < 2 &&
           Math.abs((combatTarget.groundY ?? 0) - (simulation.groundY ?? 0)) > 0.9) ||
         (simulation.weaponType >= 2 && !clearShot)
@@ -5968,7 +7262,7 @@ function updateSimulation(simulation, delta) {
       ).some((candidate) =>
         candidate.alive &&
         candidate.insideCentralCastle === true &&
-        candidate.faction !== simulation.faction &&
+        !areAlliedFactions(candidate.faction, simulation.faction) &&
         !(
           simulation.rangedAdvanceUntilClear &&
           candidate.index === simulation.rangedAdvanceTargetIndex
@@ -6115,8 +7409,9 @@ function updateSimulation(simulation, delta) {
     ) {
       setCombatPathGoal(simulation, target);
     } else if (
-      simulation.goalX !== target.x ||
-      simulation.goalZ !== target.z
+      (simulation.goalX !== target.x ||
+        simulation.goalZ !== target.z) &&
+      !canReuseNomadMeleeCombatPath(simulation, target)
     ) {
       simulation.goalX = target.x;
       simulation.goalZ = target.z;
@@ -6126,6 +7421,15 @@ function updateSimulation(simulation, delta) {
     const clearShot = simulation.weaponType >= 2
       ? hasClearRangedShot(simulation, target)
       : hasLineOfSight(simulation, target);
+    const holdMeleeRange =
+      simulation.weaponType < 2 &&
+      !canMoveWhileMeleeAttacking(
+        simulation,
+        simulations.get(target.index) ?? target,
+      );
+    meleeApproachLimit = holdMeleeRange
+      ? Math.max(0, distance - attackRange)
+      : Infinity;
     const holdRangedPosition =
       simulation.weaponType >= 2 &&
       !simulation.wallPatrolMode &&
@@ -6145,6 +7449,7 @@ function updateSimulation(simulation, delta) {
     }
     if (
       simulation.weaponType >= 2 &&
+      !movingNomadArcher &&
       simulation.targetCastleId &&
       !simulation.occupationGarrison &&
       !simulation.wallPatrolMode &&
@@ -6162,6 +7467,7 @@ function updateSimulation(simulation, delta) {
     }
     if (simulation.wallPatrolMode) simulation.pauseRemaining = 0;
     if (
+      !pendingCitizenAttack &&
       distance <= attackRange &&
       (simulation.weaponType >= 2 ||
         Math.abs((target.groundY ?? 0) - (simulation.groundY ?? 0)) <= 0.9) &&
@@ -6175,7 +7481,28 @@ function updateSimulation(simulation, delta) {
     ) {
       simulation.actionCooldown = simulation.weaponType >= 2 ? 1.8 : 0.9;
       simulation.action = target;
+      if (
+        !movingNomadArcher &&
+        (
+          simulation.weaponType >= 2 ||
+          (
+            holdMeleeRange &&
+            distance <= attackRange
+          )
+        )
+      ) {
+        simulation.moving = false;
+        return;
+      }
+    }
+    if (
+      !movingNomadArcher &&
+      holdMeleeRange &&
+      distance <= attackRange
+    ) {
       simulation.moving = false;
+      simulation.path.length = 0;
+      simulation.pathGoalKey = "";
       return;
     }
     if (
@@ -6184,6 +7511,7 @@ function updateSimulation(simulation, delta) {
     if (holdRangedPosition && target) return;
     if (
       simulation.weaponType >= 2 &&
+      !movingNomadArcher &&
       simulation.targetCastleId &&
       !simulation.occupationGarrison &&
       !simulation.wallPatrolMode &&
@@ -6228,7 +7556,11 @@ function updateSimulation(simulation, delta) {
   }
   constrainWallCombatGoal(simulation, target);
   updateWallDefenderHeading(simulation, target);
-  ensurePath(simulation);
+  if (ensurePath(simulation) === false &&
+      (isNomadCentralSiege(simulation) || pendingOffscreenPaths.has(simulation))) {
+    simulation.moving = false;
+    return;
+  }
   const hadStuckDetour = Boolean(simulation.stuckDetour);
   if (updateNPCStuckDetour(
     simulation, simulation.goalX, simulation.goalZ, delta,
@@ -6239,7 +7571,11 @@ function updateSimulation(simulation, delta) {
     simulation.path = [];
     simulation.pathGoalKey = "";
     simulation.pathReplanRemaining = 0;
-    ensurePath(simulation);
+    if (ensurePath(simulation) === false &&
+        (isNomadCentralSiege(simulation) || pendingOffscreenPaths.has(simulation))) {
+      simulation.moving = false;
+      return;
+    }
   }
   while (simulation.path.length > 0) {
     const first = simulation.path[0];
@@ -6249,24 +7585,6 @@ function updateSimulation(simulation, delta) {
   const waypoint = simulation.path[0];
   if (!waypoint) {
     simulation.moving = false;
-    if (
-      simulation.targetCastleId === "central" &&
-      !simulation.occupationGarrison &&
-      !simulation.enteredCity &&
-      simulation.castleTarget &&
-      Math.hypot(
-        simulation.castleTarget.x - simulation.x,
-        simulation.castleTarget.z - simulation.z,
-      ) > simulation.castleTarget.attackRadius
-    ) {
-      const recoveryPoint = findOffscreenRecoveryPoint(simulation);
-      if (recoveryPoint) {
-        simulation.path = [recoveryPoint];
-        simulation.pathGoalKey =
-          `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}`;
-        return;
-      }
-    }
     if (
       simulation.isCentralDefender &&
       !simulation.homeCastleId &&
@@ -6351,6 +7669,14 @@ function updateSimulation(simulation, delta) {
       }
     }
     if (!target && !simulation.combatActive && !campRoutineActive && !simulation.playerRecruited) {
+      const centralNomad =
+        isNomadOccupationGroundPatrol(simulation) && !simulation.homeCastleId;
+      if (centralNomad && Math.hypot(
+        simulation.goalX - simulation.x,
+        simulation.goalZ - simulation.z,
+      ) > 0.5) {
+        return;
+      }
       if (simulation.route.length > 0 && simulation.loopRoute) {
         simulation.routeIndex =
           (
@@ -6362,15 +7688,24 @@ function updateSimulation(simulation, delta) {
           simulation.garrisonRouteIndex = simulation.routeIndex;
         }
         simulation.pathGoalKey = "";
-        simulation.pauseRemaining = continuousDefenderPatrol(simulation)
-          ? 0
-          : simulation.pauseAtTarget ?? 0;
+        if (!isNomadOccupationGroundPatrol(simulation) ||
+            !startNomadOccupationPatrolPause(simulation, randomFor(simulation))) {
+          simulation.pauseRemaining = continuousDefenderPatrol(simulation)
+            ? 0
+            : simulation.pauseAtTarget ?? 0;
+        }
       } else if (
         !campNonCastleOrder &&
         !hasManagedCitizenGoal(simulation) &&
         !simulation.stationaryAtGoal
       ) {
-        chooseWanderGoal(simulation);
+        if (isNomadOccupationGroundPatrol(simulation) &&
+            (!centralNomad || simulation.patrolCooldownTimer > 0) &&
+            startNomadOccupationPatrolPause(simulation, randomFor(simulation))) {
+          simulation.patrolCooldownTimer = 0;
+        } else {
+          chooseWanderGoal(simulation);
+        }
       }
     }
     return;
@@ -6382,7 +7717,8 @@ function updateSimulation(simulation, delta) {
   const smoothedDeltaZ = nextWaypoint.z - simulation.z;
   const smoothedDistance = Math.hypot(smoothedDeltaX, smoothedDeltaZ);
   let remainingDistance =
-    simulation.speed * getNPCSpeedMultiplier(simulation) * delta;
+    getNPCTravelSpeed(simulation, simulation.speed) * delta;
+  remainingDistance = Math.min(remainingDistance, meleeApproachLimit);
   if (simulation.playerRecruited && !target && simulation.aiState === "follow-player") {
     remainingDistance = Math.min(
       remainingDistance,
@@ -6449,6 +7785,7 @@ function updateSimulation(simulation, delta) {
     simulation.heading = Math.atan2(-smoothedDeltaX, -smoothedDeltaZ);
   }
   if (
+    simulation.targetCastleId !== "central" &&
     simulation.navigation && !simulation.navigation.avoidPatrolBuildings &&
     !isSegmentWalkable(
       simulation.navigation,
@@ -6485,6 +7822,7 @@ function updateSimulation(simulation, delta) {
     simulation.profession === "citizen" &&
     simulation.taskTimer === 0 &&
     simulation.role === "civilian" &&
+    simulation.taskPhase !== "exit-house" &&
     !simulation.targetCastleId
   ) {
     simulation.taskTimer = 8 + randomFor(simulation) * 12;
@@ -6538,6 +7876,14 @@ function publishUpdates() {
     }
   }
   for (const simulation of simulations.values()) {
+    if (simulation.banditCastleApproachId) {
+      actions.push({
+        actorIndex: simulation.index,
+        actorGeneration: simulation.generation ?? 0,
+        worldAction: { type: "bandit-castle-approach", castleId: simulation.banditCastleApproachId },
+      });
+      simulation.banditCastleApproachId = null;
+    }
     const refugee = refugeePresent && !refugeeSighted
       ? findVisibleCentralRefugee(simulation)
       : null;
@@ -6585,6 +7931,9 @@ function publishUpdates() {
     }
     if (simulation.action) {
       const target = simulation.action;
+      const startY = (simulation.groundY ?? 0) + getNomadRiderHeightOffset(simulation) + 1.25;
+      const targetNomadMount = shouldAttackNomadMount(simulation, target);
+      const endY = getNomadAttackAimHeight(simulation, target, 1.05);
       const leadPlayer =
         simulation.weaponType >= 2 &&
         target.isPlayer &&
@@ -6592,8 +7941,8 @@ function publishUpdates() {
         Math.random() < 0.42;
       const aim = leadPlayer
         ? calculateProjectileVelocity(
-            { x: simulation.x, y: (simulation.groundY ?? 0) + 1.25, z: simulation.z },
-            { x: target.x, y: (target.groundY ?? 0) + 1.05, z: target.z },
+            { x: simulation.x, y: startY, z: simulation.z },
+            { x: target.x, y: endY, z: target.z },
             { x: target.motionVelocityX, z: target.motionVelocityZ },
             simulation.weaponType === 2 ? crossbowBoltSpeed : bowArrowSpeed,
             simulation.weaponType === 2 ? 0 : projectileGravity,
@@ -6612,6 +7961,10 @@ function publishUpdates() {
         actorGeneration: simulation.generation ?? 0,
         targetIndex: simulation.action.index,
         targetGeneration: simulation.action.generation ?? 0,
+        actorMountRevision: simulation.nomadBandit ? simulation.mount?.revision : undefined,
+        targetMountRevision: target.nomadMountRevision ??
+          (target.nomadBandit ? target.mount?.revision : undefined),
+        targetNomadMount,
         weaponType: simulation.weaponType,
         rangedShotId,
         lowFrequencyRangedDefenderShot:
@@ -6631,16 +7984,16 @@ function publishUpdates() {
           simulation.weaponType >= 2
             ? {
                 startX: simulation.x,
-                startY: (simulation.groundY ?? 0) + 1.25,
+                startY,
                 startZ: simulation.z,
                 endX: target.x + (aim ? target.motionVelocityX * aim.flightTime : 0),
-                endY: (simulation.action.groundY ?? 0) + 1.05,
+                endY,
                 endZ: target.z + (aim ? target.motionVelocityZ * aim.flightTime : 0),
                 duration: aim?.flightTime ?? (
                   simulation.weaponType === 2
                     ? Math.max(0.001, Math.hypot(
                         target.x - simulation.x,
-                        (target.groundY ?? 0) + 1.05 - ((simulation.groundY ?? 0) + 1.25),
+                        endY - startY,
                         target.z - simulation.z,
                       ) / crossbowBoltSpeed)
                     : 0.7
@@ -6777,17 +8130,32 @@ function processGuardRequests() {
 
 self.addEventListener("message", (event) => {
   const message = event.data;
-  if (message.type === "static-obstacles") {
+  if (message.type === "bandit-castle-zones") {
+    banditCastleZones = message.castles;
+  } else if (message.type === "static-obstacles") {
+    navigationRevision += 1;
     staticObstacles.load(message.bounds);
   } else if (message.type === "add-scene-obstacle") {
+    navigationRevision += 1;
     for (const simulation of simulations.values()) {
       if (!simulation.navigation) continue;
+      if (message.id) {
+        simulation.navigation.boxes = simulation.navigation.boxes.filter(
+          (box) => box.sceneObjectId !== message.id,
+        );
+        if (simulation.navigation.lineOfSightBoxes) {
+          simulation.navigation.lineOfSightBoxes = simulation.navigation.lineOfSightBoxes.filter(
+            (box) => box.sceneObjectId !== message.id,
+          );
+        }
+      }
       simulation.navigation.boxes.push(...message.boxes);
       if (simulation.navigation.lineOfSightBoxes) {
         simulation.navigation.lineOfSightBoxes.push(...message.lineOfSightBoxes);
       }
     }
   } else if (message.type === "remove-scene-obstacle") {
+    navigationRevision += 1;
     for (const simulation of simulations.values()) {
       if (!simulation.navigation) continue;
       if (simulation.navigation.boxes) {
@@ -6807,6 +8175,28 @@ self.addEventListener("message", (event) => {
     if (message.paused) processGuardRequests();
     simulationPaused = Boolean(message.paused);
     previousTime = performance.now();
+    if (!simulationPaused) scheduleOffscreenPaths();
+  } else if (message.type === "nomad-mount-sleep") {
+    offscreenNomadMounts.sleep(message);
+  } else if (message.type === "nomad-mount-sync") {
+    const mount = offscreenNomadMounts.get(message.index);
+    if (offscreenNomadMounts.sync(message) && !offscreenNomadMounts.owns(mount)) {
+      cancelOffscreenPath(mount);
+    }
+  } else if (message.type === "nomad-mount-wake") {
+    const mount = offscreenNomadMounts.get(message.index);
+    const state = offscreenNomadMounts.wake(message);
+    if (state) cancelOffscreenPath(mount);
+    self.postMessage({
+      type: "nomad-mount-wake-snapshot",
+      index: message.index,
+      generation: message.generation,
+      handoffId: message.handoffId,
+      state,
+    });
+  } else if (message.type === "nomad-mount-retire") {
+    const mount = offscreenNomadMounts.get(message.index);
+    if (offscreenNomadMounts.retire(message) && mount) cancelOffscreenPath(mount);
   } else if (message.type === "sleep") {
     beginSimulation(message);
     clearRetiredNPCTargets(simulations.get(message.index), retiredNPCIndices);
@@ -6826,6 +8216,7 @@ self.addEventListener("message", (event) => {
       simulation.refugeCastleId = "central";
       simulation.refugeGate = message.refugeGate;
       simulation.villageReturn = message.villageReturn;
+      if (simulation.refugeState === "outside") return;
       simulation.refugeState = "flee";
       simulation.refugeSafeTimer = 0;
       simulation.aiState = "flee";
@@ -6849,29 +8240,9 @@ self.addEventListener("message", (event) => {
       Number.isSafeInteger(order.campOrderRevision) &&
       order.campOrderRevision > (simulation.campOrderRevision ?? 0)
     ) {
-      const safeOrder = order.banditCampMode === "castle-raid"
-        ? {
-            ...order,
-            banditCampMode: "return",
-            aiState: "camp-return",
-            factionExpedition: false,
-            factionDeparted: false,
-            targetCastleId: null,
-            castleTarget: null,
-            goalX: simulation.campX,
-            goalZ: simulation.campZ,
-            campRaidVillageX: null,
-            campRaidVillageZ: null,
-            gateAttackSlot: -1,
-            combatMode: null,
-            sourceCastleId: null,
-            expeditionSourceBypassComplete: false,
-            enteredCity: false,
-            occupationGarrison: false,
-          }
-        : order;
+      const safeOrder = order;
       for (const key of [
-        "campOrderRevision", "banditCampMode", "factionExpedition",
+        "campOrderRevision", "banditCampMode", "banditSiegeRevision", "factionExpedition",
         "targetCastleId", "castleTarget", "goalX", "goalZ", "aiState",
         "sourceCastleId",
         "campRaidVillageX", "campRaidVillageZ", "gateAttackSlot",
@@ -6915,7 +8286,10 @@ self.addEventListener("message", (event) => {
       return;
     }
     retiredNPCIndices.add(message.index);
-    if (simulation) simulations.delete(message.index);
+    if (simulation) {
+      cancelOffscreenPath(simulation);
+      simulations.delete(message.index);
+    }
     combatants = combatants.filter((npc) => npc.index !== message.index);
     pendingCombatants = pendingCombatants.filter((npc) => npc.index !== message.index);
     combatantsByIndex.delete(message.index);
@@ -6986,9 +8360,17 @@ self.addEventListener("message", (event) => {
         simulation.centralCastleBattleActive =
           message.centralCastleBattleActive;
       }
+      if (typeof message.centralRefugeAreaUnsafe === "boolean") {
+        simulation.centralRefugeAreaUnsafe = message.centralRefugeAreaUnsafe;
+      }
       if (state.remove) {
+        cancelOffscreenPath(simulation);
         simulations.delete(state.index);
         continue;
+      }
+      if (state.mount) {
+        if (simulation.mount) applyNomadMountWorldState(simulation.mount, state.mount);
+        else simulation.mount = { ...state.mount };
       }
       if (simulation.alive && state.alive === false) {
         if (Number.isFinite(state.corpseTimer)) {
@@ -6998,9 +8380,16 @@ self.addEventListener("message", (event) => {
           simulation.fallProgress = state.fallProgress;
         }
       }
+      const enteringNomadCentralSiege =
+        ((state.banditSiegeRevision ?? 0) > (simulation.banditSiegeRevision ?? 0) ||
+          (["central-siege", "castle-siege"].includes(state.nomadInvasionMode) &&
+            state.nomadInvasionMode !== simulation.nomadInvasionMode)) &&
+        Boolean(state.targetCastleId);
+      if (enteringNomadCentralSiege) simulation.centralPostCombatSiege = false;
       const worldOwnedKeys = [
         "alive",
         "health",
+        "mountDetached",
         "manualSpawnKind",
         "playerRecruited",
         "playerRecruitSiegeTarget",
@@ -7042,6 +8431,16 @@ self.addEventListener("message", (event) => {
         "expeditionSourceBypassComplete",
         "role",
         "factionExpedition",
+        "banditSiegeRevision",
+        "nomadInvasionBatchId",
+        "nomadInvasionMode",
+        "nomadInvasionGoalX",
+        "nomadInvasionGoalZ",
+        "campRaidVillageX",
+        "campRaidVillageZ",
+        "villageRaidWanderStep",
+        "villageRaidWanderX",
+        "villageRaidWanderZ",
         "nightStrength",
         "weaponType",
         "retaliationTimer",
@@ -7062,7 +8461,7 @@ self.addEventListener("message", (event) => {
       const awaitingCentralSiegeConfirmation =
         simulation.centralPostCombatSiege &&
         state.centralPostCombatOrder !== true &&
-        state.faction !== state.centralCastleFaction;
+        !areAlliedFactions(state.faction, state.centralCastleFaction);
       if (!awaitingCentralSiegeConfirmation) {
         simulation.centralPostCombatSiege = false;
       }
@@ -7142,6 +8541,29 @@ self.addEventListener("message", (event) => {
       simulation.castleTarget = transitionedToGarrison
         ? null
         : nextCastleTarget;
+      if (enteringNomadCentralSiege && !transitionedToGarrison) {
+        simulation.combatTarget = null;
+        simulation.combatActive = false;
+        simulation.targetIndex = -1;
+        simulation.actionTargetIndex = -1;
+        simulation.attackTargetIndex = -1;
+        simulation.attackTimer = 0;
+        simulation.attackResolved = true;
+        simulation.retaliationTargetIndex = -1;
+        simulation.retaliationTimer = 0;
+        simulation.action = null;
+        simulation.structureAction = null;
+        simulation.route = [];
+        simulation.path = [];
+        simulation.pathGoalKey = "";
+        simulation.pauseRemaining = 0;
+        simulation.stationaryAtGoal = false;
+        simulation.aiState = simulation.enteredCity ? "assault" : "approach";
+        if (simulation.castleTarget) {
+          simulation.goalX = simulation.castleTarget.x;
+          simulation.goalZ = simulation.castleTarget.z;
+        }
+      }
       if (
         simulation.castleTarget?.entryTarget &&
         simulation.primaryWeaponType >= 2 &&
@@ -7271,6 +8693,9 @@ self.addEventListener("message", (event) => {
     for (const state of message.states ?? []) {
       const simulation = simulations.get(state.index);
       if (!simulation) continue;
+      if (typeof message.centralRefugeAreaUnsafe === "boolean") {
+        simulation.centralRefugeAreaUnsafe = message.centralRefugeAreaUnsafe;
+      }
       const worldOwnedKeys = [
         "alive",
         "health",
@@ -7470,7 +8895,10 @@ self.addEventListener("message", (event) => {
         simulation.groundY = state.groundLockedY;
       }
       clearRetiredNPCTargets(simulation, retiredNPCIndices);
-      if (state.remove) simulations.delete(state.index);
+      if (state.remove) {
+        cancelOffscreenPath(simulation);
+        simulations.delete(state.index);
+      }
     }
   } else if (message.type === "wake") {
     processGuardRequests();
@@ -7495,6 +8923,19 @@ self.addEventListener("message", (event) => {
       delete state.action;
       delete state.structureAction;
       delete state.worldAction;
+      const wakePathGoalKey =
+        Number.isFinite(simulation.goalX) &&
+        Number.isFinite(simulation.goalZ)
+          ? `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}`
+          : "";
+      const wakePath = simulation.pathGoalKey === wakePathGoalKey
+        ? simulation.path
+        : [];
+      const packedWakePath = new Float64Array(wakePath.length * 2);
+      for (let index = 0; index < wakePath.length; index += 1) {
+        packedWakePath[index * 2] = wakePath[index].x;
+        packedWakePath[index * 2 + 1] = wakePath[index].z;
+      }
       self.postMessage({
         type: "wake-snapshot",
         index: simulation.index,
@@ -7507,9 +8948,9 @@ self.addEventListener("message", (event) => {
         moving: simulation.moving,
         goalX: simulation.goalX,
         goalZ: simulation.goalZ,
-        path: simulation.path.slice(0, 8),
-        movementTargetX: simulation.path[0]?.x ?? simulation.goalX,
-        movementTargetZ: simulation.path[0]?.z ?? simulation.goalZ,
+        pathBuffer: packedWakePath.buffer,
+        movementTargetX: wakePath[0]?.x ?? simulation.goalX,
+        movementTargetZ: wakePath[0]?.z ?? simulation.goalZ,
         pendingAction: simulation.action
           ? {
               targetIndex: simulation.action.index,
@@ -7522,7 +8963,7 @@ self.addEventListener("message", (event) => {
         pendingWorldAction: simulation.worldAction
           ? { ...simulation.worldAction }
           : null,
-      });
+      }, [packedWakePath.buffer]);
     } else {
       self.postMessage({
         type: "wake-snapshot",
@@ -7531,9 +8972,15 @@ self.addEventListener("message", (event) => {
         state: null,
       });
     }
-    if (simulation) simulations.delete(message.index);
+    if (simulation) {
+      cancelOffscreenPath(simulation);
+      simulations.delete(message.index);
+    }
   } else if (message.type === "clear") {
     processGuardRequests();
+    for (const simulation of pendingOffscreenPaths.keys()) {
+      cancelOffscreenPath(simulation);
+    }
     simulations.clear();
     retiredNPCIndices.clear();
     combatants = [];
@@ -7546,9 +8993,20 @@ self.addEventListener("message", (event) => {
 });
 
 function updateOffscreenSimulation(simulation, delta) {
+  if (!simulation.mountDetached && simulation.mount?.phase === "dead") {
+    updateNomadMountCorpse(simulation.mount, delta);
+  }
   updateExpeditionThoughtTimers(simulation, delta);
   if (!simulation.factionExpedition) updateBanditCampThoughtTimers(simulation, delta);
   updateSimulation(simulation, delta);
+  if (simulation.alive && simulation.role === "bandit" &&
+      !simulation.targetCastleId && !simulation.occupationGarrison &&
+      !simulation.homeCastleId && !simulation.playerRecruited) {
+    const zone = findBanditCastleApproach(
+      simulation.x, simulation.z, simulation.faction, banditCastleZones,
+    );
+    if (zone) simulation.banditCastleApproachId = zone.id;
+  }
   updateOffscreenStuckFailsafe(simulation, delta);
   updateNPCTorch(
     simulation,
@@ -7559,6 +9017,11 @@ function updateOffscreenSimulation(simulation, delta) {
 }
 
 function updateOffscreenStuckFailsafe(simulation, delta) {
+  const centralWallPatrol = Boolean(simulation.navigation?.centralWall);
+  if (pendingOffscreenPaths.has(simulation) && !centralWallPatrol) {
+    updateNPCStuckFailsafe(simulation, 0, false);
+    return;
+  }
   const isCentralCitadelNPC =
     simulation.isCentralDefender ||
     simulation.insideCentralCastle ||
@@ -7575,7 +9038,7 @@ function updateOffscreenStuckFailsafe(simulation, delta) {
     simulation.goalZ - simulation.z,
   );
   const refugeeTravelling =
-    simulation.refugeState === "flee" &&
+    (simulation.refugeState === "flee" || simulation.refugeState === "outside") &&
     distance > minimumTargetDistance;
   const combatTarget = simulation.combatTarget;
   const inCombatRange = simulation.combatActive && combatTarget?.alive &&
@@ -7589,13 +9052,17 @@ function updateOffscreenStuckFailsafe(simulation, delta) {
     Number.isFinite(distance) &&
     distance > minimumTargetDistance &&
     !inCombatRange &&
+    !(isNomadCentralSiege(simulation) && simulation.nomadSiegeWaitingForPath) &&
     (refugeeTravelling ||
       ((!simulation.stationaryAtGoal || simulation.wallPatrolMode || gateDuty) &&
        (simulation.taskPhase !== "act" || gateDuty) &&
        simulation.campTaskPhase !== "act" &&
        !(simulation.playerRecruited && simulation.aiState === "follow-player" &&
          distance <= PLAYER_RECRUIT_FOLLOW_RANGE)));
-  if (!updateNPCStuckFailsafe(simulation, delta, active)) return;
+  if (!updateNPCStuckFailsafe(
+    simulation, delta, active,
+    centralWallPatrol ? NPC_STUCK_MIN_MOVEMENT_DISTANCE : 0,
+  )) return;
   const job = simulation.navigation;
   let point = null;
   if (job) {
@@ -7604,7 +9071,7 @@ function updateOffscreenStuckFailsafe(simulation, delta) {
       for (let angle = 0; angle < 16; angle += 1) {
         const x = simulation.x + Math.cos(angle * Math.PI / 8) * radius;
         const z = simulation.z + Math.sin(angle * Math.PI / 8) * radius;
-        if (simulation.wallPatrolMode) {
+        if (simulation.wallPatrolMode && !centralWallPatrol) {
           const dx = x - (simulation.centralCastleX ?? 0);
           const dz = z - (simulation.centralCastleZ ?? 0);
           const cosine = simulation.castleRotationCosine ?? 1;
@@ -7615,7 +9082,8 @@ function updateOffscreenStuckFailsafe(simulation, delta) {
           if (Math.abs(Math.max(Math.abs(localX), Math.abs(localZ)) - extent) > 1) continue;
         }
         if (!isWalkable(job, x, z, simulation.x, simulation.z, height) ||
-            !isSegmentWalkable(job, simulation.x, simulation.z, x, z, height)) continue;
+            (!centralWallPatrol &&
+              !isSegmentWalkable(job, simulation.x, simulation.z, x, z, height))) continue;
         let occupied = false;
         for (const other of combatants) {
           if (!other.alive || other.index === simulation.index ||
@@ -7690,6 +9158,7 @@ setInterval(() => {
     }
     recruitUpdateOffset = (start + 2) % recruitCount;
   }
+  const mountUpdates = offscreenNomadMounts.tick(delta);
   const otherCount = otherUpdateOrder.length;
   if (otherCount > 0) {
     const start = otherUpdateOffset % otherCount;
@@ -7700,6 +9169,9 @@ setInterval(() => {
     otherUpdateOffset = (start + advance) % otherCount;
   }
   processGuardRequests();
+  if (mountUpdates.length > 0) {
+    self.postMessage({ type: "nomad-mount-updates", updates: mountUpdates });
+  }
   publishUpdates();
   const duration = performance.now() - tickStartedAt;
   offscreenWorkerDebug.tickCount += 1;
@@ -7726,6 +9198,7 @@ setInterval(() => {
   offscreenWorkerDebug.simulationCount = simulations.size;
   offscreenWorkerDebug.combatantCount = combatants.length;
   offscreenWorkerDebug.pathCacheSize = pathCache.size;
+  offscreenWorkerDebug.pendingPaths = pendingOffscreenPaths.size;
   if (offscreenWorkerDebug.tickCount % 2 === 0) {
     self.postMessage({
       type: "debug-report",

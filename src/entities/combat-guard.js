@@ -1,5 +1,14 @@
+import { isNPCHoldingTorch } from "./npc-torch.js";
+
 export const NPC_GUARD_CHANCE = 0.55;
 export const NPC_GUARD_DURATION = 0.8;
+
+export function hasRangedShieldGuard(defender) {
+  return Boolean(defender.carriesShield &&
+    !isNPCHoldingTorch(defender) &&
+    (defender.weaponType === 0 ||
+      (defender.weaponType === 1 && defender.faction === "nomad-bandit")));
+}
 
 export function isGuardThreatInFront(defender, sourceX, sourceZ) {
   const dx = sourceX - defender.x;
@@ -8,11 +17,13 @@ export function isGuardThreatInFront(defender, sourceX, sourceZ) {
 }
 
 export function canNPCGuard(defender, sourceX, sourceZ, ranged) {
+  const holdingTorch = isNPCHoldingTorch(defender);
   return Boolean(
     defender.alive &&
     (defender.role === "soldier" || defender.role === "bandit") &&
     (defender.weaponType === 0 || defender.weaponType === 1) &&
-    (!ranged || (defender.weaponType === 0 && defender.carriesShield)) &&
+    (!holdingTorch || defender.weaponType === 0) &&
+    (!ranged || hasRangedShieldGuard(defender)) &&
     isGuardThreatInFront(defender, sourceX, sourceZ)
   );
 }

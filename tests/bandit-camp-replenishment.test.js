@@ -18,17 +18,17 @@ test("a shortage is checked after 30 seconds, then waits a random 5 to 10 minute
   }
 });
 
-test("replenishment never exceeds five and starts a fresh interval after each camp", () => {
+test("replenishment continues below eight and starts a fresh interval after each camp", () => {
   const state = createBanditCampReplenishment();
-  assert.equal(advanceBanditCampReplenishment(state, 60, 5, () => 0), false);
-  assert.equal(advanceBanditCampReplenishment(state, 30, 3, () => 0), false);
-  assert.equal(advanceBanditCampReplenishment(state, 100, 5, () => 0), false);
+  assert.equal(advanceBanditCampReplenishment(state, 60, 8, () => 0), false);
+  assert.equal(advanceBanditCampReplenishment(state, 30, 6, () => 0), false);
+  assert.equal(advanceBanditCampReplenishment(state, 100, 8, () => 0), false);
   assert.equal(state.spawnRemaining, null);
-  assert.equal(advanceBanditCampReplenishment(state, 330, 3, () => 0), true);
+  assert.equal(advanceBanditCampReplenishment(state, 330, 6, () => 0), true);
   completeBanditCampReplenishment(state);
-  assert.equal(advanceBanditCampReplenishment(state, 329.5, 4, () => 0), false);
-  assert.equal(advanceBanditCampReplenishment(state, 0.5, 4, () => 0), true);
+  assert.equal(advanceBanditCampReplenishment(state, 329.5, 7, () => 0), false);
+  assert.equal(advanceBanditCampReplenishment(state, 0.5, 7, () => 0), true);
   completeBanditCampReplenishment(state);
-  assert.equal(advanceBanditCampReplenishment(state, 1000, 5, () => 0), false);
+  assert.equal(advanceBanditCampReplenishment(state, 1000, 8, () => 0), false);
 });
 

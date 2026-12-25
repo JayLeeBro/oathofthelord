@@ -8,6 +8,9 @@ import { closerCombatTarget } from "../src/entities/npc-combat-targeting.js";
 import { isRangedSoldier } from "../src/entities/npc-ranged-recovery.js";
 import { bowArrowSpeed, calculateProjectileVelocity, crossbowBoltSpeed, projectileGravity } from "../src/core/ballistics.js";
 import { combat } from "../src/config/game-config.js";
+import { getNomadRiderHeightOffset } from "../src/entities/nomad-rider-height.js";
+import { createNomadMountState, damageNomadMount } from "../src/entities/nomad-mount.js";
+import { createNomadMountCorpses } from "../src/core/nomad-mount-corpses.js";
 
 const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
 
@@ -296,7 +299,7 @@ test("visible ranged aim uses the player's current direction only when leading",
   const velocities = [];
   const context = {
     shooter, target, elapsed: 0, crossbowBoltSpeed: 28, bowArrowSpeed: 34,
-    projectileGravity: 9.8,
+    projectileGravity: 9.8, getNomadRiderHeightOffset,
     calculateProjectileVelocity(_origin, _target, velocity) {
       velocities.push(velocity.z);
       return { x: 1, y: 0, z: velocity.z };
@@ -316,7 +319,7 @@ test("visible crossbow bolts use the reduced speed", () => {
   const code = extract("getNPCProjectileAim", "hasClearProjectileTrajectory");
   const aim = runInNewContext(`${code}\ngetNPCProjectileAim(shooter, target);`, {
     shooter, target, elapsed: 0, crossbowBoltSpeed, bowArrowSpeed,
-    projectileGravity, calculateProjectileVelocity,
+    projectileGravity, calculateProjectileVelocity, getNomadRiderHeightOffset,
   });
   const distance = Math.hypot(
     target.x - aim.origin.x,
@@ -325,6 +328,38 @@ test("visible crossbow bolts use the reduced speed", () => {
   );
   assert.ok(aim.velocity.flightTime < distance / 42);
   assert.ok(Math.abs(distance / aim.velocity.flightTime - 57) < 1e-6);
+});
+
+test("visible projectile aim and its cache follow both riders mounting and dismounting", () => {
+  const code = extract("getNPCProjectileAim", "hasClearProjectileTrajectory");
+  const makeRider = (index, x) => ({
+    index, x, z: 0, groundY: 0, heading: 0, scale: 0.9, alive: true,
+    weaponType: 3, nomadBandit: true, mount: { phase: "mounted" },
+  });
+  const shooter = makeRider(1, 0);
+  const target = makeRider(2, 10);
+  const elevations = [];
+  const context = {
+    shooter, target, elapsed: 0, bowArrowSpeed, crossbowBoltSpeed, projectileGravity,
+    getNomadRiderHeightOffset,
+    calculateProjectileVelocity(origin, destination) {
+      elevations.push([origin.y, destination.y]);
+      return { x: 1, y: 0, z: 0 };
+    },
+  };
+  const aim = runInNewContext(`${code}\ngetNPCProjectileAim;`, context);
+  aim(shooter, target);
+  aim(shooter, target);
+  assert.equal(elevations.length, 1);
+  assert.ok(elevations[0][0] > 2);
+  assert.ok(elevations[0][1] > 1.5);
+  shooter.mount.phase = "dead";
+  aim(shooter, target);
+  target.mount.phase = "dead";
+  aim(shooter, target);
+  assert.equal(elevations.length, 3);
+  assert.equal(elevations[1][0], 1.16);
+  assert.equal(elevations[2][1], 0.82);
 });
 
 test("visible bandits ignore the player and keep their previous goal", () => {
@@ -516,12 +551,143 @@ test("player sword targets enemy-faction soldiers but not lord soldiers", () => 
   const context = {
     npcCrowd: [ally, enemy],
     player: { position: { x: 0, y: 0, z: 0 } },
+    playerCombatant: { groundY: 0 },
     camera: { updateMatrixWorld() {}, getWorldDirection() {} },
     THREE: { Vector3 },
     canPlayerAttackNPC,
     getNPCFaction: (npc) => npc.faction,
   };
   assert.equal(runInNewContext(`${code}\nfindPlayerAttackTarget();`, context), enemy);
+});
+
+test("player sword aim distinguishes a mounted nomad horse from its rider", () => {
+  const code = extract("findPlayerAttackTarget", "attackWithPlayerSword");
+  const rider = {
+    index: 4, alive: true, role: "bandit", faction: "nomad-bandit",
+    x: 0, z: -1.5, groundY: 0, scale: 1,
+    nomadBandit: true, mount: createNomadMountState(),
+  };
+  class Vector3 { constructor() { this.x = 0; this.y = 0; this.z = -1; } }
+  const aim = { x: 0, y: 0, z: -1 };
+  const result = {};
+  const context = {
+    npcCrowd: [rider], result,
+    player: { position: { x: 0, y: 0, z: 0 } },
+    playerCombatant: { groundY: 0 },
+    camera: { updateMatrixWorld() {}, getWorldDirection: (out) => Object.assign(out, aim) },
+    THREE: { Vector3 }, canPlayerAttackNPC, getNomadRiderHeightOffset,
+    getNPCFaction: (npc) => npc.faction,
+  };
+  runInNewContext(`${code}\nthis.select = () => findPlayerAttackTarget(result);`, context);
+  assert.equal(context.select(), rider);
+  assert.equal(result.hitMount, true);
+
+  const dy = rider.groundY + 1.05 + getNomadRiderHeightOffset(rider) - 1.2;
+  const length = Math.hypot(dy, rider.z);
+  aim.y = dy / length;
+  aim.z = rider.z / length;
+  assert.equal(context.select(), rider);
+  assert.equal(result.hitMount, false);
+
+  rider.mount.phase = "dead";
+  aim.y = 0;
+  aim.z = -1;
+  assert.equal(context.select(), rider);
+  assert.equal(result.hitMount, false);
+  rider.alive = false;
+  result.hitMount = true;
+  assert.equal(context.select(), null);
+  assert.equal(result.hitMount, false);
+});
+
+test("player sword damages the horse without damaging its rider and retains the corpse", () => {
+  const attackCode = extract("attackWithPlayerSword", "damageGate");
+  const mountDamageCode = extract("damageNomadMountedHorse", "updateNPCProjectiles");
+  const rider = {
+    index: 4, generation: 1, alive: true, role: "bandit", faction: "nomad-bandit",
+    nomadBandit: true, renderActive: false, nomadHorseVisible: true,
+    x: 0, z: -1, groundY: 0, heading: 0, health: 80, mount: createNomadMountState(),
+  };
+  rider.mount.health = 20;
+  const hidden = [];
+  const messages = [];
+  const corpses = createNomadMountCorpses({
+    getWorker: () => null, isVisible: () => true, draw() {}, hide() {},
+  });
+  const context = {
+    player: { position: { x: 0, y: 0, z: 0 } },
+    playerCombatant: { index: PLAYER_COMBATANT_INDEX, isPlayer: true, x: 0, z: 0 },
+    playerSwordEquipped: true, playerSwordTransitionTimer: 0,
+    playerAttackCooldown: 0, playerSwordHit: {}, gameStarted: true,
+    isPlayerGuarding: () => false,
+    findPlayerAttackTarget: (result) => { result.hitMount = true; return rider; },
+    damageNomadMount, nomadMountCorpses: corpses, corpseLifetime: 3,
+    nomadHorseInstances: { hide: (index) => hidden.push(index) },
+    npcOffscreenWorker: { postMessage: (message) => messages.push(message) },
+    window: { setTimeout() {} }, playWeaponSound() {}, showToast() {}, spawnBloodEffect() {},
+    resolveCombatHit() { throw new Error("The rider must not receive the horse's damage."); },
+  };
+  runInNewContext(`${mountDamageCode}\n${attackCode}\nthis.attack = attackWithPlayerSword;`, context);
+  context.attack();
+  assert.equal(rider.mount.health, 2);
+  assert.equal(rider.health, 80);
+  context.playerAttackCooldown = 0;
+  context.attack();
+  assert.equal(rider.health, 80);
+  assert.equal(rider.mount.phase, "dead");
+  assert.equal(rider.mountDetached, true);
+  assert.deepEqual(hidden, [rider.index]);
+  assert.equal(messages.length, 2);
+  assert.equal(messages[1].states[0].mountDetached, true);
+  corpses.tickVisible(0.5, 1);
+  assert.equal(rider.mount.corpseRemaining, 2.5);
+});
+
+test("a dead nomad rider leaves its horse fleeing away from the attacker", () => {
+  const start = source.indexOf("function getNomadMountEscapeGoal(");
+  const end = source.indexOf("\nfunction updateNPCProjectiles(", start);
+  assert.ok(start >= 0 && end > start);
+  const target = {
+    index: 4, generation: 1, alive: true, role: "bandit", profession: "citizen",
+    faction: "nomad-bandit", nomadBandit: true, weaponType: 0,
+    x: 0, z: 0, groundY: 0, heading: 0, scale: 1, speed: 1,
+    health: 1, defense: 0, navPath: [], patrolSquadId: -1,
+    targetIndex: -1, attackTargetIndex: -1, mount: createNomadMountState(),
+  };
+  const attacker = { index: 9, alive: true, faction: "lord", x: -2, z: 0, targetIndex: -1 };
+  const manager = createNomadMountCorpses({
+    getWorker: () => null,
+    isVisible: () => true,
+    createNavigation: () => ({}),
+    draw() {}, hide() {},
+  });
+  const context = {
+    target, attacker, nomadMountCorpses: manager,
+    THREE: { MathUtils: { clamp: (value, minimum, maximum) => Math.max(minimum, Math.min(maximum, value)) } },
+    getNPCFaction: (unit) => unit.faction,
+    getNPCDefense: (unit) => unit.defense,
+    isArmedNPC: () => false,
+    isCastleAttacker: () => false,
+    gateDestroyed: true,
+    gateCloserIndex: -1,
+    corpseLifetime: 3,
+    random: () => 0.5,
+    spawnBloodEffect() {},
+    updateNPCPopulationLabels() {},
+    enforceSceneCorpseLimit() {},
+    syncOffscreenNPCWorld() {},
+    setNPCThought() {},
+  };
+  runInNewContext(`${source.slice(start, end)}\napplyNPCDamage(attacker, target, 2);`, context);
+  let escapedMount = null;
+  manager.forEach((mount) => { escapedMount = mount; });
+  assert.equal(target.alive, false);
+  assert.equal(target.mount.phase, "fleeing");
+  assert.equal(target.mountDetached, true);
+  assert.deepEqual([target.x, target.z], [0, 0]);
+  assert.equal(escapedMount.x, 0);
+  assert.equal(escapedMount.goalX, 36);
+  assert.equal(escapedMount.goalZ, 0);
 });
 
 test("a player sword hit damages a soldier without provoking retaliation", () => {
@@ -538,13 +704,13 @@ test("a player sword hit damages a soldier without provoking retaliation", () =>
     enemy, playerCombatant,
     player: { position: { x: 0, y: 0, z: 0 } },
     playerSwordEquipped: true, playerSwordTransitionTimer: 0,
-    playerAttackCooldown: 0, gameStarted: true,
+    playerAttackCooldown: 0, playerSwordHit: {}, gameStarted: true,
     isPlayerGuarding: () => false,
     resolveCombatHit: (...args) => context.applyNPCDamage(...args),
     window: { setTimeout() {} },
     playWeaponSound() {}, showToast() {}, spawnBloodEffect() {},
     findPlayerAttackTarget: () => enemy,
-    canAttackPlayer, getNPCFaction: (unit) => unit.faction,
+    canAttackPlayer, canTargetPlayer, getNPCFaction: (unit) => unit.faction,
     isArmedNPC: () => true,
     areArmedEnemies: () => true,
     getNPCDefense: (unit) => unit.defense ?? 0,

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { blocksRangedLineOfSight } from "../src/core/ballistics.js";
 import { isOutlyingGarrisonTarget } from "../src/entities/outlying-castle-garrison.js";
+import { getNomadRiderHeightOffset } from "../src/entities/nomad-rider-height.js";
 import {
   CENTRAL_TOWER_MERLON_COUNT,
   CENTRAL_TOWER_MERLON_RADIUS,
@@ -118,6 +119,7 @@ function createLineOfSightHarness(overrides = {}) {
     lineIntersectsXZGateRect: () => false,
     isGateBlockingAttack: () => false,
     isRangedLineBlocked: () => true,
+    getNomadRiderHeightOffset,
     ...overrides,
   };
   runInNewContext(
@@ -174,6 +176,28 @@ test("central wall archers respect wall collision in high-frequency mode", () =>
   };
 
   assert.equal(hasRangedLineOfSight(shooter, target), false);
+});
+
+test("line-of-sight cache refreshes when a nomad rider dismounts", () => {
+  const heights = [];
+  const sight = createLineOfSightHarness({
+    isRangedLineBlocked: (_x1, y1, _z1, _x2, y2) => {
+      heights.push([y1, y2]);
+      return y1 < 2;
+    },
+  });
+  const shooter = {
+    index: 1, x: 0, z: 0, groundY: 0, scale: 0.9, alive: true,
+    nomadBandit: true, mount: { phase: "mounted" },
+  };
+  const target = { index: 2, x: 5, z: 0, groundY: 0 };
+  assert.equal(sight(shooter, target), true);
+  assert.equal(sight(shooter, target), true);
+  shooter.mount.phase = "dead";
+  assert.equal(sight(shooter, target), false);
+  assert.equal(heights.length, 2);
+  assert.ok(heights[0][0] > 2);
+  assert.equal(heights[1][0], 1.16);
 });
 
 test("closed outlying gate blocks ground-to-interior sight but not a clear shot from its wall", () => {

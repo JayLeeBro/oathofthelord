@@ -33,6 +33,7 @@ test("map toggling preserves an airborne player's vertical velocity", () => {
     updateNPCVisibility() {},
     syncNPCMapVisualVisibility() {},
     syncRecruitMapPathSubscription() {},
+    cancelPlayerBowDraw() {},
   };
   runInNewContext(`${source.slice(start, end + 2)}
     setGodMapViewActive(true);

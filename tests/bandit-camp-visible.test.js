@@ -5,6 +5,7 @@ import { runInNewContext } from "node:vm";
 import { isRangedSoldier } from "../src/entities/npc-ranged-recovery.js";
 import { canQueueNPCThought, chooseBanditCampThought, queueNPCThought } from "../src/entities/npc-thought.js";
 import { updateBanditVillageRaidGoal } from "../src/entities/bandit-village-raid.js";
+import { hasRangedShieldGuard } from "../src/entities/combat-guard.js";
 
 const source = readFileSync(
   new URL("../src/core/main-loop.js", import.meta.url),
@@ -66,6 +67,34 @@ test("visible camp bandits express their current activity and combat thoughts", 
   assert.match(npc.thought, /敵人/);
 });
 
+test("bandit camp visuals hide beyond the configured view distance without removing camps", () => {
+  const start = source.indexOf("function updateVegetationVisibility(");
+  const end = source.indexOf("\nfunction ", start + 1);
+  assert.ok(start >= 0 && end > start);
+  const nearCamp = {
+    root: { visible: false },
+    bounds: { distanceToPoint: () => 99 },
+  };
+  const farCamp = {
+    root: { visible: true },
+    bounds: { distanceToPoint: () => 101 },
+  };
+  const context = {
+    npcViewDistance: 100,
+    treeGroups: [],
+    banditCamps: [nearCamp, farCamp],
+    player: { position: { x: 0, y: 1.6, z: 0 } },
+    grassViewUniforms: {
+      position: { value: { set() {} } },
+      distance: { value: 0 },
+    },
+  };
+  runInNewContext(`${source.slice(start, end)}\nupdateVegetationVisibility();`, context);
+  assert.equal(nearCamp.root.visible, true);
+  assert.equal(farCamp.root.visible, false);
+  assert.equal(context.banditCamps.length, 2);
+});
+
 test("returning camp bandits attack a visible citizen", () => {
   const npc = campNPC();
   npc.banditCampMode = "return";
@@ -81,6 +110,32 @@ test("returning camp bandits attack a visible citizen", () => {
   assert.equal(attacked, citizen);
   assert.equal(npc.targetIndex, citizen.index);
   assert.equal(npc.aiState, "engage");
+});
+
+test("mounted nomad invasion archer retains a blocked enemy during combat scans", () => {
+  const npc = campNPC();
+  Object.assign(npc, {
+    banditCampId: null, nomadInvasionBatchId: 1, nomadInvasionMode: "travel",
+    nomadBandit: true, mount: { phase: "mounted" }, weaponType: 3,
+    targetIndex: 2, combatActive: true,
+  });
+  const target = { index: 2, x: 10, z: 30, alive: true };
+  let engaged = null;
+  const context = visibleBrain(npc, {
+    getNPCCombatTarget: () => target,
+    areArmedEnemies: () => true,
+    getNPCAttackRange: () => 40,
+    engageNPC: (_npc, enemy) => { engaged = enemy; },
+  });
+  context.update(npc, 0.1);
+  assert.equal(engaged, target);
+  assert.equal(npc.targetIndex, target.index);
+  target.x = 100;
+  engaged = null;
+  npc.campCombatScanTimer = 0;
+  context.update(npc, 0.1);
+  assert.equal(engaged, null);
+  assert.equal(npc.targetIndex, -1);
 });
 
 test("visible raiders wander in the village and resume attacking detected citizens", () => {
@@ -365,6 +420,7 @@ test("armored soldiers use the seated eating hand and leg poses", () => {
     `${source.slice(shieldStart, shieldEnd + 1)} holdingShield;`,
     {
       npc: { alive: true, role: "soldier", weaponType: 0, carriesShield: true },
+      hasRangedShieldGuard,
       holdingTorch: false,
       assignedGateDuty: false,
       soldierEating,

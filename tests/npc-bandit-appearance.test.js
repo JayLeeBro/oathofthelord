@@ -50,10 +50,12 @@ test("light and medium bandits use the existing leather cap without changing arm
   assert.equal(context.getNPCVisibleHelmetType({ role: "bandit", helmetType: -1 }), -1);
 });
 
-test("bandit pennants are hidden while other factions retain theirs", () => {
+test("bandit and nomad pennants are hidden while other factions retain theirs", () => {
   for (const [npc, visible] of [
     [{ role: "bandit", faction: "bandit", alive: true, weaponType: 0 }, false],
     [{ role: "soldier", faction: "bandit", alive: true, weaponType: 2 }, false],
+    [{ role: "bandit", faction: "nomad-bandit", nomadBandit: true, mount: { phase: "mounted" }, alive: true, weaponType: 3 }, false],
+    [{ role: "bandit", faction: "nomad-bandit", nomadBandit: true, mount: { phase: "dead" }, alive: true, weaponType: 0 }, false],
     [{ role: "bandit", faction: "frostwolf-clan", alive: true, weaponType: 0 }, true],
     [{ role: "soldier", faction: "lord", alive: true, weaponType: 0 }, true],
     [{ role: "soldier", faction: "lord", alive: false, weaponType: 0 }, false],

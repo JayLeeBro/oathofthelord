@@ -14,9 +14,12 @@ import {
 } from "../src/entities/faction-expedition.js";
 import { clearRetiredNPCTargets, hasNPCSlotProjectiles, isExpiredNPCCorpse } from "../src/entities/npc-corpse-lifecycle.js";
 import { getNPCMaxHealth } from "../src/core/combat-stats.js";
+import { createNomadBanditProfile } from "../src/entities/nomad-bandit.js";
+import { areAlliedFactions } from "../src/core/faction-relationships.js";
 import {
   createPlayerEquipment,
   takePlayerWeapons,
+  togglePlayerBow,
   togglePlayerCrossbow,
   togglePlayerTorch,
 } from "../src/entities/player-equipment.js";
@@ -34,7 +37,7 @@ function getFunction(name) {
   return source.slice(start, end + 2);
 }
 
-test("test-spawn shortcuts use 6, 7 and 8 without the removed invasion key", () => {
+test("test-spawn shortcuts use 6, 7, 8 and 9 without the removed invasion key", () => {
   const start = source.indexOf('  if (gameStarted && overlay.classList.contains("hidden") && !event.repeat) {');
   const end = source.indexOf('  if (["Space", "ArrowUp"', start);
   assert.ok(start >= 0 && end > start);
@@ -43,7 +46,7 @@ test("test-spawn shortcuts use 6, 7 and 8 without the removed invasion key", () 
     gameStarted: true,
     overlay: { classList: { contains: () => true } },
     thirdPersonTestMode: true,
-    spawnTestNPC: (role) => calls.push(role),
+    spawnTestNPC: (role, options) => calls.push(options?.nomadBandit ? options : role),
     spawnTestFrostwolfExpedition: () => calls.push("frostwolf"),
     showToast: (message) => calls.push(message),
     playerEquipment: createPlayerEquipment(),
@@ -51,8 +54,11 @@ test("test-spawn shortcuts use 6, 7 and 8 without the removed invasion key", () 
     playerSwordTransitionTimer: 0,
     playerSwordEquipped: false,
     playerAttackTimer: 0,
+    horseRiding: { mounted: false },
+    togglePlayerBow,
     togglePlayerCrossbow,
     togglePlayerTorch,
+    cancelPlayerBowDraw() {},
     updateSoldierTorchLights() {},
   };
   runInNewContext(`this.handle = function(event) {\n${source.slice(start, end)}\n};`, context);
@@ -66,20 +72,31 @@ test("test-spawn shortcuts use 6, 7 and 8 without the removed invasion key", () 
       assert.equal(press(prefix + digit), true);
       assert.equal(calls.pop(), expected);
     }
+    for (const prefix of ["Digit", "Numpad"]) {
+      assert.equal(press(prefix + "9"), true);
+      const options = calls.pop();
+      assert.equal(options.nomadBandit, true);
+      assert.equal(options.faction, "nomad-bandit");
+    }
   }
-  for (const digit of ["3", "4", "5"]) {
+  for (const digit of ["4", "5"]) {
     assert.equal(press("Digit" + digit), false);
     assert.equal(press("Numpad" + digit), false);
   }
   assert.equal(press("Digit6", true), false);
+  assert.equal(press("Digit9", true), false);
   context.thirdPersonTestMode = false;
   assert.equal(press("Digit6"), true);
+  assert.match(calls.pop(), /測試模式/);
+  assert.equal(press("Numpad9"), true);
   assert.match(calls.pop(), /測試模式/);
   assert.equal(calls.length, 0);
 
   assert.equal(press("Digit1"), true);
   assert.match(calls.pop(), /寶箱/);
   assert.equal(press("Digit2"), true);
+  assert.match(calls.pop(), /寶箱/);
+  assert.equal(press("Digit3"), true);
   assert.match(calls.pop(), /寶箱/);
   assert.equal(context.playerEquipment.crossbow, false);
   takePlayerWeapons(context.playerEquipment);
@@ -93,6 +110,20 @@ test("test-spawn shortcuts use 6, 7 and 8 without the removed invasion key", () 
     calls.pop();
     assert.equal(press(prefix + "0"), true);
     assert.equal(context.playerEquipment.torch, false);
+    calls.pop();
+  }
+  for (const prefix of ["Digit", "Numpad"]) {
+    assert.equal(press(prefix + "3"), true);
+    assert.equal(context.playerEquipment.bow, true);
+    assert.equal(context.playerCombatant.weaponType, 3);
+    calls.pop();
+    context.horseRiding.mounted = true;
+    assert.equal(press(prefix + "2"), true);
+    assert.match(calls.pop(), /騎馬時不能使用弩/);
+    assert.equal(context.playerEquipment.bow, true);
+    context.horseRiding.mounted = false;
+    assert.equal(press(prefix + "3"), true);
+    assert.equal(context.playerEquipment.bow, false);
     calls.pop();
   }
 
@@ -395,6 +426,19 @@ test("only retired, vanished corpses are reusable, even with unused capacity", (
   assert.equal(harness.maxNPCCount, 10);
 });
 
+test("rider slots stay reserved until their detached horse corpse expires", () => {
+  const npc = {
+    index: 0, alive: false, corpseTimer: 0, scale: 0, recycleReady: true,
+    role: "bandit", weaponIndex: 0, mount: { phase: "dead" },
+  };
+  const harness = createCapacityHarness([npc], 1, 1);
+  assert.equal(harness.reusable("bandit"), null);
+  assert.equal(harness.reusable("soldier"), null);
+  assert.equal(harness.reusable("civilian"), null);
+  npc.mount.phase = "removed";
+  assert.equal(harness.reusable("bandit"), npc);
+});
+
 test("lightweight spawning reuses the expired slot and resets its prior NPC state", () => {
   const npc = {
     index: 0, alive: false, corpseTimer: 0, scale: 0, recycleReady: true,
@@ -460,6 +504,104 @@ test("lightweight spawning reuses the expired slot and resets its prior NPC stat
   assert.equal(context.soldierNPCs[0], npc);
   assert.equal(messages[0].type, "activate-slot");
   assert.equal(messages[0].generation, 4);
+});
+
+test("nomad spawn profile survives slot initialization and is cleared on reuse", () => {
+  const npc = {
+    index: 0, alive: false, corpseTimer: 0, scale: 0, recycleReady: true,
+    generation: 1, role: "bandit", profession: "citizen", weaponIndex: 0, x: 0, z: 0,
+  };
+  const context = createCapacityHarness([npc], 1, 1);
+  class Color {
+    clone() { return new Color(); }
+    multiplyScalar() { return this; }
+  }
+  const parts = Object.fromEntries([
+    "npcBodies", "npcNecks", "npcHeads", "npcNoses", "npcArms", "npcLegs",
+    "npcHands", "npcCitizenHairCaps", "npcCitizenLongHair", "npcCitizenBangs",
+    "npcCitizenBeards", "npcCitizenSkirts", "npcCitizenHairSides",
+  ].map((name) => [name, { setColorAt() {}, instanceColor: {} }]));
+  const samples = [0.4, 0.6, 0.1];
+  const headwearCalls = [];
+  const horseCalls = [];
+  Object.assign(context, {
+    createNomadBanditProfile,
+    scene: {},
+    nomadHeadwearInstances: null,
+    nomadHorseInstances: null,
+    createNomadHorseInstances: (_scene, capacity) => {
+      horseCalls.push(["create", capacity]);
+      return {
+        reserve: (next) => horseCalls.push(["reserve", next]),
+        hide: (slot) => horseCalls.push(["hide", slot]),
+      };
+    },
+    createNomadHeadwearInstances: (_scene, capacity) => {
+      headwearCalls.push(["create", capacity]);
+      return {
+        reserve: (next) => headwearCalls.push(["reserve", next]),
+        hide: (slot) => headwearCalls.push(["hide", slot]),
+      };
+    },
+    npcRetiredIndexScratch: new Set(),
+    npcTypedState: { ensureCapacity() {}, attach() {} },
+    npcCollisionGrid: { remove() {} },
+    npcOffscreenWorker: null,
+    fireSeatPoints: [], gateCloserIndex: -1, crosshairNPCIndex: -1, artisanRepairIndex: -1,
+    soldierNPCs: [], banditNPCs: [npc], citizenNPCs: [], artisanNPCs: [], chefNPCs: [],
+    addNPCToCollisionGrid() {}, refreshCombatantCaches() {}, cancelPendingGateOpening() {},
+    THREE: { Color, Vector3: class Vector3 {} },
+    thirdPersonTestMode: false, castleOwner: "lord", wallEdge: 120, wallTopY: 7,
+    soldierArmorDefense: [1, 2], banditOutfits: [new Color()],
+    skinTones: [new Color()], citizenHairColors: [new Color()],
+    npcFactionPennant: { flag: {} }, selectedCastleBannerPattern: 0,
+    random: () => samples.length ? samples.shift() : 0.3,
+    getNPCDefenseBonus: () => 0, getNPCFaction: (unit) => unit.faction,
+    getNPCFactionArmyLabel: () => "army", clearNPCArmorInstances() {}, tintNPCHelmet() {},
+    setNPCFactionPennantColor() {}, updateNPCPopulationLabels() {},
+    ...parts,
+  });
+  runInNewContext([
+    getFunction("findAvailableGateAttackSlot"),
+    getFunction("spawnFactionNPC"),
+    "this.spawn = spawnFactionNPC;",
+  ].join("\n"), context);
+  assert.throws(() => context.spawn("soldier", 0, 0, { nomadBandit: true }), /bandit role/);
+  assert.throws(() => context.spawn("bandit", 0, 0, {
+    nomadBandit: true, faction: "lord",
+  }), /nomad-bandit faction/);
+  const spawned = context.spawn("bandit", 8, 9, {
+    nomadBandit: true, defender: true, groundY: 0,
+    skipSpawnWalkability: true, lightweightSpawn: true,
+  });
+  assert.equal(spawned, npc);
+  assert.equal(spawned.generation, 2);
+  assert.equal(spawned.faction, "nomad-bandit");
+  assert.equal(spawned.nomadBandit, true);
+  assert.equal(spawned.weaponType, 1);
+  assert.equal(spawned.primaryWeaponType, 1);
+  assert.equal(spawned.soldierType, 0);
+  assert.equal(spawned.helmetType, -1);
+  assert.equal(spawned.carriesShield, true);
+  assert.equal(spawned.mount.phase, "mounted");
+  assert.deepEqual(headwearCalls, [["create", 1]]);
+  assert.deepEqual(horseCalls, [["create", 1]]);
+
+  spawned.alive = false;
+  spawned.corpseTimer = 0;
+  spawned.scale = 0;
+  spawned.recycleReady = true;
+  spawned.mount.phase = "removed";
+  spawned.nomadHorseVisible = true;
+  const replacement = context.spawn("bandit", 4, 5, {
+    defender: true, groundY: 0, skipSpawnWalkability: true, lightweightSpawn: true,
+  });
+  assert.equal(replacement, npc);
+  assert.equal(replacement.faction, "bandit");
+  assert.equal(replacement.nomadBandit, undefined);
+  assert.equal(replacement.mount, undefined);
+  assert.deepEqual(headwearCalls, [["create", 1], ["hide", 0]]);
+  assert.deepEqual(horseCalls, [["create", 1], ["hide", 0]]);
 });
 
 test("slot retirement waits for every Worker and ignores duplicate acknowledgements", () => {
@@ -577,6 +719,7 @@ test("capacity validation is enabled only for manual spawns near outlying castle
     },
     getFactionCastles: () => [],
     elapsed: 0,
+    areAlliedFactions,
     showToast() {},
     castleId: "outlying-castle",
     targetId: "central",
@@ -590,6 +733,11 @@ test("capacity validation is enabled only for manual spawns near outlying castle
   context.spawn("bandit");
   assert.equal(spawnOptions.manualSpawnKind, "bandit");
 
+  context.spawn("bandit", { faction: "nomad-bandit", nomadBandit: true });
+  assert.equal(spawnOptions.nomadBandit, true);
+  assert.equal(spawnOptions.faction, "nomad-bandit");
+  assert.equal(spawnOptions.targetCastleId, "central");
+
   context.spawn("soldier", { faction: "frostwolf-clan", expedition: true });
   assert.equal(spawnOptions.manualSpawnKind, "frostwolf");
 
@@ -600,6 +748,50 @@ test("capacity validation is enabled only for manual spawns near outlying castle
   assert.equal(spawnOptions.manualSpawnKind, null);
   context.spawn("soldier", { faction: "frostwolf-clan", expedition: true });
   assert.equal(spawnOptions.manualSpawnKind, null);
+});
+
+test("manual nomads do not target an allied bandit-owned castle", () => {
+  let spawnOptions;
+  const context = {
+    findCrosshairSpawnPoint: () => ({ x: 1, y: 0, z: 1 }),
+    wallThickness: 2,
+    fortificationScale: 1,
+    wallTopY: 7,
+    wallEdge: 30,
+    castleOwner: "bandit",
+    gateFaceZ: -30,
+    outlyingCastles: [],
+    areAlliedFactions,
+    spawnFactionNPC: (_role, _x, _z, options) => {
+      spawnOptions = options;
+      return {};
+    },
+    showToast() {},
+  };
+  runInNewContext([
+    getFunction("getNearestAttackCastle"),
+    getFunction("spawnTestNPC"),
+    "this.spawn = spawnTestNPC;",
+  ].join("\n"), context);
+  assert.equal(context.spawn("bandit", {
+    faction: "nomad-bandit",
+    nomadBandit: true,
+  }), true);
+  assert.equal(spawnOptions.targetCastleId, null);
+  assert.equal(spawnOptions.defender, true);
+  context.outlyingCastles.push({
+    id: "hostile-castle",
+    faction: "lord",
+    name: "敵方城塞",
+    x: 100,
+    z: 100,
+  });
+  assert.equal(context.spawn("bandit", {
+    faction: "nomad-bandit",
+    nomadBandit: true,
+  }), true);
+  assert.equal(spawnOptions.targetCastleId, "hostile-castle");
+  assert.equal(spawnOptions.defender, false);
 });
 
 test("roster removes manual counts while retaining the central defender count", () => {

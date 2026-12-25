@@ -16,6 +16,15 @@ body.god-map-active .gate-prompt,
 body.god-map-active .bottom-bar {
   opacity: 0;
 }
+body:not(.game-active).god-map-active :is(
+  #map-player-marker,
+  .map-castle-marker,
+  .map-npc-layer,
+  .map-npc-path,
+  #quest-target-marker-layer
+) {
+  visibility: visible;
+}
 .map-player-marker {
   position: fixed;
   z-index: 5;
@@ -177,6 +186,18 @@ body.god-map-active .bottom-bar {
   stroke-dasharray: 7 5;
   opacity: 0.9;
   filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .85));
+}
+.quest-target-marker-layer {
+  position: fixed;
+  z-index: 10000;
+  inset: 0;
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.quest-target-marker-layer[hidden] {
+  display: none;
 }
 .map-return-button {
   position: fixed;

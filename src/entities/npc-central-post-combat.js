@@ -1,3 +1,5 @@
+import { areAlliedFactions } from "../core/faction-relationships.js";
+
 export function shouldStartCentralSiegeAfterCombat(
   npc,
   faction,
@@ -12,7 +14,7 @@ export function shouldStartCentralSiegeAfterCombat(
     npc.weaponType >= 0 &&
     faction !== "lord" &&
     faction !== "civilian" &&
-    faction !== castleOwner &&
+    !areAlliedFactions(faction, castleOwner) &&
     !npc.centralPostCombatOrder &&
     !npc.wallPatrolMode &&
     npc.garrisonLevel !== "wall" &&
@@ -23,3 +25,4 @@ export function shouldStartCentralSiegeAfterCombat(
     Math.abs(npc.z) <= wallExtent + 48
   );
 }
+

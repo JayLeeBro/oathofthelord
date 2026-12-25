@@ -100,6 +100,33 @@ test("the chair is close to the desk, with legs clear and both hands on the tabl
   }
 });
 
+test("a seated recruitment officer breathes without tilting the desk pose", () => {
+  const breathStart = main.indexOf("  const idleBreathing =");
+  const breathEnd = main.indexOf("  const lungeDistance =", breathStart);
+  const scaleStart = main.indexOf("  const breathingScale =");
+  const scaleEnd = main.indexOf("  setNPCPart(", scaleStart);
+  const rotationStart = main.indexOf("  npcRootTransform.rotation.set(");
+  const rotationEnd = main.indexOf("  npcRootTransform.scale.setScalar(", rotationStart);
+  const samples = [];
+  for (const elapsed of [0, Math.PI / 4.4]) {
+    const context = {
+      npc: { alive: true, moving: false, attackTimer: 0, phase: 0, heading: 0 },
+      elapsed, assignedGateDuty: false, sittingAtRecruitmentDesk: true,
+      attackLean: 0, combatMotion: 0, taskLean: 0, slashHipTurn: 0,
+      mountedArcherTarget: null,
+      npcRootTransform: { rotation: { set(x) { samples.push({ rotation: x }); } } },
+    };
+    runInNewContext(
+      `${main.slice(breathStart, breathEnd)}${main.slice(scaleStart, scaleEnd)}${main.slice(rotationStart, rotationEnd)}\nthis.breathingScale = breathingScale;`,
+      context,
+    );
+    samples[samples.length - 1].scale = context.breathingScale;
+  }
+  assert.ok(samples[1].scale > samples[0].scale);
+  assert.equal(samples[0].rotation, 0);
+  assert.equal(samples[1].rotation, 0);
+});
+
 test("the chair seat and backrest retain their collision boxes", () => {
   const station = createStation();
   const chairSeat = station.root.children.find(
@@ -254,12 +281,13 @@ test("the visible officer ignores enemies outside and returns when they leave", 
   npcCrowd[2] = enemy;
   const context = {
     npcCrowd, gameStarted: true, playerCombatant: { x: 0, z: 0 },
-    getRecruitmentOfficerDuty,
+    getRecruitmentOfficerDuty, isRecruitmentOfficerSeated,
     getNPCCombatTarget: (index) => npcCrowd[index],
     canNPCFightTarget: (_npc, target) => Boolean(target?.hostile && target.inside),
-    canAttackPlayer: () => false,
+    canTargetPlayer: () => false,
     getNPCFaction: () => "lord",
     engageNPC: (npc) => { npc.moving = true; },
+    findNearbyWalkableMealExitPosition: () => ({ x: 1.8, z: -1.25, groundY: 0 }),
     moveNPCTo: (npc, x, z) => { npc.x = x; npc.z = z; npc.moving = false; },
     updateNPCCollisionGridPosition: (_npc, previousX, previousZ) => {
       collisionGridUpdates.push([previousX, previousZ]);
@@ -280,6 +308,8 @@ test("the visible officer ignores enemies outside and returns when they leave", 
   context.update(officer, 0.5);
   assert.equal(officer.aiState, "engage");
   assert.equal(officer.targetIndex, enemy.index);
+  assert.equal(officer.x, 1.8);
+  assert.deepEqual(collisionGridUpdates.at(-1), [0, -1.25]);
   officer.x = 2;
   enemy.inside = false;
   context.update(officer, 0.5);
@@ -288,6 +318,31 @@ test("the visible officer ignores enemies outside and returns when they leave", 
   officer.x = 0;
   context.update(officer, 0.5);
   assert.equal(officer.aiState, "recruitment-desk");
+});
+
+test("the visible officer waits in the chair until a safe combat exit exists", () => {
+  const officer = {
+    index: 1, alive: true, role: "soldier", profession: "recruiter",
+    x: 0, z: -1.25, recruitmentStation: { x: 0, z: 0, seatZ: -1.25 },
+    aiState: "recruitment-desk", taskPhase: "act", aiDecisionTimer: 1,
+    thoughtTimer: 0, healthBarTimer: 0, targetIndex: 2, navPath: [],
+  };
+  const enemy = { index: 2, alive: true };
+  let exit = null;
+  const context = {
+    isRecruitmentOfficerSeated, getRecruitmentOfficerDuty,
+    getNPCCombatTarget: () => enemy, canNPCFightTarget: () => true,
+    findNearbyWalkableMealExitPosition: () => exit,
+    updateNPCCollisionGridPosition() {}, engageNPC() {},
+  };
+  runInNewContext(`${getFunction("updateRecruitmentOfficerBrain")}\nthis.update = updateRecruitmentOfficerBrain;`, context);
+  context.update(officer, 0.1);
+  assert.equal(officer.aiState, "recruitment-desk");
+  assert.equal(officer.z, -1.25);
+  exit = { x: 1.8, z: -1.25, groundY: 0 };
+  context.update(officer, 0.1);
+  assert.equal(officer.aiState, "engage");
+  assert.equal(officer.x, 1.8);
 });
 
 test("the visible officer cannot strike an enemy outside the central castle", () => {

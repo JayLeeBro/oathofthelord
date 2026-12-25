@@ -2,7 +2,10 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { isCitizenEnteringVillageHouse } from "../src/entities/citizen-village-commute.js";
+import {
+  isCitizenEnteringVillageHouse,
+  isVillageHousePosition,
+} from "../src/entities/citizen-village-commute.js";
 
 const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
 
@@ -30,6 +33,8 @@ function createCommuteContext() {
     "getCitizenVillageDoorPoint",
     "getCitizenGateLane",
     "getCitizenCommuteWaypoint",
+    "invalidateNPCPathRequest",
+    "beginVillageHouseExit",
   ].map(gameFunction).join("\n");
 
   return runInNewContext(`
@@ -46,10 +51,27 @@ function createCommuteContext() {
       getCitizenVillagePoint,
       getCitizenVillageDoorPoint,
       getCitizenVillageEntryPoint,
-      getCitizenCommuteWaypoint
+      getCitizenCommuteWaypoint,
+      beginVillageHouseExit
     });
   `, { isCitizenEnteringVillageHouse });
 }
+
+test("villagers leave their house through the assigned entrance before working", () => {
+  const game = createCommuteContext();
+  const npc = {
+    index: 1, villageWorkPointIndex: 0, aiState: "travel-village",
+    navPath: [{ x: 100, z: 100 }], villageWorkCycle: 3,
+  };
+  const entry = game.getCitizenVillageEntryPoint(npc);
+  game.beginVillageHouseExit(npc);
+  assert.equal(npc.aiState, "village-wander");
+  assert.equal(npc.taskPhase, "exit-house");
+  assert.equal(npc.goalX, entry.x);
+  assert.equal(npc.goalZ, entry.z);
+  assert.equal(npc.navPath.length, 0);
+  assert.equal(npc.villageWorkCycle, 3);
+});
 
 test("castle return advances after stopping short of the village doorway", () => {
   const game = createCommuteContext();
@@ -137,3 +159,20 @@ test("citizen keeps entering the house after crossing the village entrance", () 
     assert.equal(npc.commutePhase, "enter-house");
   }
 });
+
+test("village house position checks respect rotated footprints and clearance", () => {
+  const house = {
+    x: 0,
+    z: 0,
+    rotationY: Math.PI / 2,
+    scale: 1,
+    width: 7.4,
+    depth: 6.3,
+  };
+
+  assert.equal(isVillageHousePosition(2.8, 0, [house]), true);
+  assert.equal(isVillageHousePosition(0, 3.4, [house]), true);
+  assert.equal(isVillageHousePosition(3.8, 0, [house]), false);
+  assert.equal(isVillageHousePosition(3.8, 0, [house], 0.7), true);
+});
+

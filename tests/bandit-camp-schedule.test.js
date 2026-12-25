@@ -16,6 +16,37 @@ const status = {
   allRaidersReturned: false,
 };
 
+test("the startup camp raids once after its initial members finish spawning", () => {
+  const camp = createBanditCampSchedule(random);
+  camp.startupRaidPending = true;
+  const noRaidRoll = () => 0.99;
+  assert.equal(advanceBanditCampSchedule(
+    camp, 0, { ...status, initialMembersSpawned: false },
+    noRaidRoll, () => village,
+  ), 0);
+  assert.equal(camp.startupRaidPending, true);
+  assert.equal(advanceBanditCampSchedule(
+    camp, 0, { ...status, livingMembers: 0 },
+    noRaidRoll, () => village,
+  ), 0);
+  assert.equal(advanceBanditCampSchedule(
+    camp, 0, status, noRaidRoll, () => village,
+  ), BANDIT_CAMP_EVENT.RAID_STARTED);
+  assert.equal(camp.target, village);
+  assert.equal(camp.startupRaidPending, false);
+  assert.equal(camp.initialRaidPending, false);
+  advanceBanditCampSchedule(
+    camp, 0, { ...status, livingRaiders: 0 }, noRaidRoll, () => village,
+  );
+  advanceBanditCampSchedule(
+    camp, 0, { ...status, livingRaiders: 0 }, noRaidRoll, () => village,
+  );
+  assert.equal(camp.phase, "camp");
+  assert.equal(advanceBanditCampSchedule(
+    camp, 0, status, noRaidRoll, () => village,
+  ), 0);
+});
+
 test("the first village raid waits for its scheduled check after spawning", () => {
   const camp = createBanditCampSchedule(random);
   assert.equal(
@@ -37,7 +68,13 @@ test("the first village raid waits for its scheduled check after spawning", () =
   assert.equal(camp.initialRaidPending, false);
   assert.equal(advanceBanditCampSchedule(camp, 200, status, random, () => village), 0);
   assert.equal(advanceBanditCampSchedule(camp, 399, status, random, () => village), 0);
-  assert.equal(advanceBanditCampSchedule(camp, 1, status, random, () => village), BANDIT_CAMP_EVENT.RAID_ENDED);
+  assert.equal(advanceBanditCampSchedule(camp, 1, status, random, () => village), 0);
+  assert.equal(camp.raidElapsed, 600);
+  assert.equal(camp.phase, "raid");
+  assert.equal(
+    advanceBanditCampSchedule(camp, 1, { ...status, livingRaiders: 0 }, random, () => village),
+    BANDIT_CAMP_EVENT.RAID_ENDED,
+  );
   assert.equal(camp.phase, "return");
   assert.equal(advanceBanditCampSchedule(camp, 1, { ...status, allRaidersReturned: true }, random, () => village), BANDIT_CAMP_EVENT.RETURN_COMPLETED);
   assert.equal(camp.phase, "camp");

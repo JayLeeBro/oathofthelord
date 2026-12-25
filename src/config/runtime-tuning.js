@@ -73,6 +73,7 @@ export const runtimeTuning = Object.freeze({
   shieldDefenseBonus: combat.shieldDefenseBonus,
   npcWeaponAttackBonus: combat.npcWeaponAttackBonus,
   npcSpearHeavyArmorBonus: combat.npcSpearHeavyArmorBonus,
+  npcSpearMountedBonus: combat.npcSpearMountedBonus,
   npcRunSpeedMultiplier: combat.runSpeedMultiplier,
   npcRunAnimationSpeedMultiplier: combat.runAnimationSpeedMultiplier,
   npcRunStates: new Set(npcRunStates),

@@ -11,6 +11,12 @@ export const FACTIONS = Object.freeze({
     armyName: "強盜",
     role: "bandit",
   }),
+  "nomad-bandit": Object.freeze({
+    id: "nomad-bandit",
+    name: "游牧盜匪派",
+    armyName: "游牧盜匪",
+    role: "bandit",
+  }),
   "emerald-covenant": Object.freeze({
     id: "emerald-covenant",
     name: "翠林盟",

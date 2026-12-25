@@ -2,7 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
-import { getNPCMeleeAttackRange } from "../src/entities/npc-melee-range.js";
+import {
+  getNPCMeleeAttackRange,
+  shouldSwitchRangedNPCToMelee,
+} from "../src/entities/npc-melee-range.js";
+import { canMoveWhileMeleeAttacking } from "../src/entities/npc-combat-targeting.js";
 
 const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
 const start = source.indexOf("function updateNPCAttackProgress(");
@@ -26,6 +30,7 @@ function resolvesHit(weaponType, distance, clear = true) {
     isGateBlockingAttack: () => false,
     hasRangedLineOfSight: () => clear,
     isTargetInForwardVision: () => true,
+    shouldAttackNomadMount: () => false,
     getNPCAttackDamage: () => 10,
     resolveCombatHit: () => { hits += 1; },
     setNPCThought() {},
@@ -34,10 +39,39 @@ function resolvesHit(weaponType, distance, clear = true) {
   return hits;
 }
 
-test("spear hits at its extended reach while sword reach stays unchanged", () => {
+test("sword hits stop at 1.5 while spear reach stays unchanged", () => {
   assert.equal(resolvesHit(1, 2.5), 1);
   assert.equal(resolvesHit(1, 2.8), 0);
   assert.equal(resolvesHit(1, 2.5, false), 0);
-  assert.equal(resolvesHit(0, 2.5), 0);
-  assert.equal(resolvesHit(0, 1.8), 1);
+  assert.equal(resolvesHit(0, 1.5), 1);
+  assert.equal(resolvesHit(0, 1.5001), 0);
+});
+
+test("ranged NPCs switch to melee at 2.6 units, including the boundary", () => {
+  assert.equal(shouldSwitchRangedNPCToMelee(3, 3, 2.6), true);
+  assert.equal(shouldSwitchRangedNPCToMelee(3, 3, 2.6001), false);
+  assert.equal(shouldSwitchRangedNPCToMelee(3, 0, 2), false);
+});
+
+test("moving melee attacks require a moving target that is not targeting the attacker", () => {
+  const attacker = { index: 1 };
+  assert.equal(canMoveWhileMeleeAttacking(attacker, { moving: false, targetIndex: -1 }), false);
+  assert.equal(canMoveWhileMeleeAttacking(attacker, { moving: true, targetIndex: -1 }), true);
+  assert.equal(canMoveWhileMeleeAttacking(attacker, { moving: true, targetIndex: 1 }), false);
+  assert.equal(canMoveWhileMeleeAttacking(attacker, {
+    moving: true, targetIndex: 2, attackTargetIndex: 1, attackTimer: 0.5,
+  }), false);
+  assert.equal(canMoveWhileMeleeAttacking(attacker, {
+    moving: true, targetIndex: 2, attackTargetIndex: 1, attackTimer: 0,
+  }), true);
+});
+
+test("a fleeing civilian's threat target is not an attack lock", () => {
+  const attacker = { index: 1 };
+  const citizen = { role: "civilian", moving: true, targetIndex: 1, fleeTargetIndex: 1 };
+  assert.equal(canMoveWhileMeleeAttacking(attacker, citizen), true);
+  assert.equal(canMoveWhileMeleeAttacking(attacker, { ...citizen, moving: false }), false);
+  assert.equal(canMoveWhileMeleeAttacking(attacker, {
+    ...citizen, attackTargetIndex: 1, attackTimer: 0.5,
+  }), false);
 });

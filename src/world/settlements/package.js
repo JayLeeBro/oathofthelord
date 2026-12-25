@@ -71,6 +71,7 @@ export function createCastleVillagePackage({
     placement,
     anchors,
     workPoints,
+    workSites: village?.workSites ?? null,
     spawn: Object.freeze({
       attacker: anchors.exteriorSpawn,
       defender: anchors.garrison,

@@ -1,5 +1,6 @@
 import { roadCost } from "../core/roads.js";
 import { createStaticObstacles } from "../core/static-obstacles.js";
+import { isCentralWallNavigationPosition } from "../core/central-wall-navigation.js";
 
 const staticObstacles = createStaticObstacles();
 
@@ -50,7 +51,7 @@ function sampleNavigationHeight(terrainHeight, surfaces, x, z) {
     : Math.max(terrainHeight, surfaceHeight);
 }
 
-function overlapsPointCircle(x, z, radius, obstacle) {
+function overlapsPointCircle(x, z, radius, obstacle, strictPassage = false) {
   const dx = x - obstacle.x;
   const dz = z - obstacle.z;
   const distanceSquared = dx * dx + dz * dz;
@@ -59,11 +60,16 @@ function overlapsPointCircle(x, z, radius, obstacle) {
   if (!obstacle.passageDirections?.length) return true;
 
   const distance = Math.sqrt(distanceSquared);
+  if (
+    Number.isFinite(obstacle.innerRadius) &&
+    obstacle.innerRadius > 0 &&
+    distance + radius <= obstacle.innerRadius
+  ) return false;
   if (distance < 0.001) return false;
   const angle = (Math.atan2(dx, dz) + Math.PI * 2) % (Math.PI * 2);
   const openingHalfAngle =
     obstacle.passageHalfAngle +
-    Math.asin(Math.min(1, radius / Math.max(distance, radius)));
+    (strictPassage ? 0 : Math.asin(Math.min(1, radius / Math.max(distance, radius))));
   return !obstacle.passageDirections.some(([directionX, directionZ]) => {
     const openingAngle =
       (Math.atan2(directionX, directionZ) + Math.PI * 2) % (Math.PI * 2);
@@ -110,7 +116,8 @@ function overlapsVerticalBounds(job, box, groundY) {
 }
 
 function isWalkable(job, x, z) {
-  const groundY = sampleNavigationHeight(
+  if (!isCentralWallNavigationPosition(job.centralWall, x, z)) return false;
+  const groundY = job.centralWall?.groundY ?? sampleNavigationHeight(
     sampleTerrainHeight(job.terrain, x, z),
     job.walkableSurfaces,
     x,
@@ -126,7 +133,7 @@ function isWalkable(job, x, z) {
     ) return false;
   }
   for (const obstacle of job.obstacles) {
-    if (overlapsPointCircle(x, z, job.radius, obstacle)) return false;
+    if (overlapsPointCircle(x, z, job.radius, obstacle, Boolean(job.centralWall))) return false;
   }
   for (const box of job.doorRectangles || []) {
     if (overlapsRotatedBox(x, z, job.radius, box)) return false;
@@ -185,6 +192,7 @@ function sampleTerrainHeight(terrain, x, z) {
 }
 
 function isTerrainTransitionWalkable(job, startX, startZ, endX, endZ) {
+  if (job.centralWall) return true;
   if (!job.terrain) return true;
   const distance = Math.hypot(endX - startX, endZ - startZ);
   if (distance <= 0.0001) return true;

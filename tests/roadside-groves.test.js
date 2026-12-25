@@ -19,7 +19,7 @@ class Geometry {
   translate() { return this; }
 }
 class Matrix4 {
-  makeScale(x, y, z) { this.scale = x; return this; }
+  makeScale(x, y, z) { this.scale = x; this.scaleY = y; return this; }
   setPosition(x, y, z) { this.x = x; this.y = y; this.z = z; return this; }
 }
 class InstancedMesh {
@@ -72,7 +72,7 @@ test("many irregular forest areas vary in size, avoid settlements, and batch ins
         const y = group.position.y + matrix.y;
         return {
           minX: x - 0.26 * matrix.scale, maxX: x + 0.26 * matrix.scale,
-          minY: y, maxY: y + 2.1 * matrix.scale,
+          minY: y, maxY: y + 2.1 * matrix.scaleY,
           minZ: z - 0.26 * matrix.scale, maxZ: z + 0.26 * matrix.scale,
         };
       }),
@@ -126,6 +126,9 @@ test("many irregular forest areas vary in size, avoid settlements, and batch ins
     const trunks = group.children[0];
     const crowns = group.children[1];
     assert.equal(crowns.count, trunks.count * 3);
+    for (const matrix of trunks.matrices) {
+      assert.ok(Math.abs(matrix.scaleY / matrix.scale - 1.7) < 1e-9);
+    }
     assert.ok(group.userData.visibilityRadius > 0);
   }
   let bounds;

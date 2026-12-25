@@ -23,7 +23,7 @@ test("camps avoid the player's view, castles, village, roads and obstacles", () 
     onRoad,
     getTerrainHeight: () => 0,
   });
-  assert.ok(locations.length >= 3 && locations.length <= 5);
+  assert.ok(locations.length >= 5 && locations.length <= 8);
   for (const [index, camp] of locations.entries()) {
     assert.ok(Math.hypot(camp.x, camp.z) > 309);
     assert.ok(Math.abs(camp.x) <= 991 && Math.abs(camp.z) <= 991);
@@ -54,7 +54,7 @@ test("placement fails explicitly when no flat location is available", () => {
 });
 
 test("camp count includes both ends of the requested range", () => {
-  for (const [firstValue, expected] of [[0, 3], [0.999999, 5]]) {
+  for (const [firstValue, expected] of [[0, 5], [0.25, 6], [0.5, 7], [0.75, 8], [0.999999, 8]]) {
     const next = seededRandom(15);
     let first = true;
     const locations = selectBanditCampLocations({

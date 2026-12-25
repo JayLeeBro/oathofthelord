@@ -21,6 +21,7 @@ export const NPC_TYPED_FIELDS = Object.freeze({
     "taskTargetIndex",
     "patrolSquadId",
     "patrolFormationIndex",
+    "nomadInvasionBatchId",
   ],
   float64: [
     "x",
@@ -33,6 +34,8 @@ export const NPC_TYPED_FIELDS = Object.freeze({
     "goalZ",
     "navTargetX",
     "navTargetZ",
+    "nomadInvasionGoalX",
+    "nomadInvasionGoalZ",
   ],
   float32: [
     "speed",
@@ -83,6 +86,7 @@ export const NPC_TYPED_FIELDS = Object.freeze({
     "crossbowBoltHidden",
     "factionExpedition",
     "factionDeparted",
+    "villageHuntActive",
     "debugTestBot",
   ],
 });

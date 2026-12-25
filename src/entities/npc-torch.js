@@ -1,7 +1,17 @@
+export const NPC_TORCH_DRAW_DURATION = 0.42;
+const NPC_TORCH_VISIBLE_PROGRESS = 0.001;
+
 export function isNPCTorchCarrier(npc, isCentralDefender) {
   return npc.profession !== "recruiter" &&
     (npc.role === "soldier" || npc.role === "bandit") &&
     Boolean(npc.factionExpedition || npc.homeCastleId || isCentralDefender);
+}
+
+export function isNPCHoldingTorch(npc) {
+  return (
+    (npc.torchDrawTimer || 0) / NPC_TORCH_DRAW_DURATION >
+    NPC_TORCH_VISIBLE_PROGRESS
+  );
 }
 
 export function updateNPCTorch(npc, delta, nightStrength, isCentralDefender) {
@@ -28,6 +38,9 @@ export function updateNPCTorch(npc, delta, nightStrength, isCentralDefender) {
     !rangedDuty;
   npc.torchDrawTimer = Math.max(
     0,
-    Math.min(0.42, (npc.torchDrawTimer || 0) + (wantsTorch ? delta : -delta)),
+    Math.min(
+      NPC_TORCH_DRAW_DURATION,
+      (npc.torchDrawTimer || 0) + (wantsTorch ? delta : -delta),
+    ),
   );
 }

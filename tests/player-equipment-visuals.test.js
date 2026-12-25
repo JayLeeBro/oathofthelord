@@ -21,6 +21,7 @@ class Object3D {
     this.position = new Vector();
     this.rotation = new Vector();
     this.scale = new Vector();
+    this.visible = true;
     this.quaternion = {
       setFromUnitVectors(_from, to) { this.direction = { x: to.x, y: to.y, z: to.z }; },
     };
@@ -44,12 +45,22 @@ class Object3D {
   }
   clone(recursive) {
     const copy = this.geometry ? new Mesh(this.geometry, this.material) : new Group();
+    copy.position.set(this.position.x, this.position.y, this.position.z);
+    copy.rotation.set(this.rotation.x, this.rotation.y, this.rotation.z);
+    copy.scale.set(this.scale.x, this.scale.y, this.scale.z);
+    copy.name = this.name;
+    copy.visible = this.visible;
     if (recursive) for (const child of this.children) copy.add(child.clone(true));
     return copy;
   }
 }
 
-class Group extends Object3D {}
+class Group extends Object3D {
+  constructor() {
+    super();
+    this.isGroup = true;
+  }
+}
 class Geometry {
   constructor(...dimensions) { this.dimensions = dimensions; }
   dispose() { this.disposed = true; }
@@ -81,14 +92,24 @@ const THREE = {
 function makeVisuals() {
   const player = new Group();
   const arms = [new Group(), new Group()];
+  const camera = new Group();
   arms[0].position.set(-0.43, 1.5, 0);
   arms[1].position.set(0.43, 1.5, 0);
+  const armPart = new Mesh(new Geometry(), new Material({}));
+  arms[0].add(armPart, new Group());
   const soldierCrossbow = {};
   for (const name of ["stock", "limbs", "string", "grip", "trigger", "stirrup", "bolt", "boltTip"]) {
     soldierCrossbow[name] = new Mesh(new Geometry(), new Material({}));
   }
   const create = loadFactory("../src/render/player-equipment.js", "createPlayerEquipmentVisuals");
-  return { player, arms, soldierCrossbow, visuals: create(player, arms, new Group(), new Group(), soldierCrossbow) };
+  return {
+    player,
+    arms,
+    camera,
+    armPart,
+    soldierCrossbow,
+    visuals: create(player, arms, camera, new Group(), soldierCrossbow),
+  };
 }
 
 function loadFactory(path, name) {
@@ -124,6 +145,12 @@ test("player arm parts can be hidden in first person and restored in third perso
   assert.ok(parts.every((part) => part.visible === true));
 });
 
+test("equipment visuals do not add arm copies to the camera", () => {
+  const { camera, visuals } = makeVisuals();
+  assert.deepEqual(camera.children, [visuals.viewCrossbow, visuals.viewTorch]);
+  visuals.dispose();
+});
+
 test("player uses soldier crossbow parts and holds it with both hands", () => {
   const { player, arms, soldierCrossbow, visuals } = makeVisuals();
   assert.equal(visuals.crossbow.parent, player);
@@ -145,6 +172,46 @@ test("player uses soldier crossbow parts and holds it with both hands", () => {
   visuals.dispose();
   assert.notEqual(soldierCrossbow.stock.geometry.disposed, true);
   assert.notEqual(soldierCrossbow.stock.material.disposed, true);
+});
+
+test("player bow reuses the NPC bow parts and releases only its own scene objects", () => {
+  const { player, arms, camera, soldierCrossbow, visuals: initial } = makeVisuals();
+  initial.dispose();
+  const soldierBow = {};
+  for (const name of ["bow", "stringUpper", "stringLower", "arrow", "arrowTip"]) {
+    soldierBow[name] = new Mesh(new Geometry(), new Material({}));
+  }
+  const create = loadFactory("../src/render/player-equipment.js", "createPlayerEquipmentVisuals");
+  const visuals = create(player, arms, camera, new Group(), soldierCrossbow, null, soldierBow);
+  const names = ["bow", "stringUpper", "stringLower", "arrow", "arrowTip"];
+  for (let index = 0; index < names.length; index += 1) {
+    assert.equal(visuals.bow.children[index].geometry, soldierBow[names[index]].geometry);
+    assert.equal(visuals.bow.children[index].material, soldierBow[names[index]].material);
+    assert.equal(visuals.viewBow.children[index].geometry, soldierBow[names[index]].geometry);
+  }
+  visuals.updateBowDraw(1, true);
+  for (const bow of [visuals.bow, visuals.viewBow]) {
+    assert.ok(Math.abs(bow.children[1].position.z - 0.23) < 1e-10);
+    assert.ok(Math.abs(bow.children[1].rotation.x + Math.atan2(0.46, 0.48)) < 1e-10);
+    assert.equal(bow.children[2].rotation.x, -bow.children[1].rotation.x);
+    assert.ok(Math.abs(bow.children[3].position.z - 0.19) < 1e-10);
+  }
+  visuals.poseBowArms(1);
+  assert.ok(arms.every((arm) => Number.isFinite(arm.scale.y)));
+  const drawingArm = arms[1];
+  assert.ok(Math.abs(drawingArm.position.z + drawingArm.quaternion.direction.z * drawingArm.scale.y * 0.59 + 0.1) < 1e-10);
+  visuals.updateBowDraw(0, false);
+  for (const bow of [visuals.bow, visuals.viewBow]) {
+    assert.equal(bow.children[1].position.z, 0);
+    assert.equal(bow.children[1].scale.y, 0.48);
+    assert.equal(bow.children[3].visible, false);
+    assert.equal(bow.children[4].visible, false);
+  }
+  visuals.dispose();
+  assert.equal(visuals.bow.parent, null);
+  assert.equal(visuals.viewBow.parent, null);
+  assert.notEqual(soldierBow.bow.geometry.disposed, true);
+  assert.notEqual(soldierBow.bow.material.disposed, true);
 });
 
 test("third-person sword guard points forward and keeps the grip in the hand", () => {
@@ -217,13 +284,15 @@ test("third-person sword guard points forward and keeps the grip in the hand", (
 test("sword guard pose is third-person only and its scale resets on release", () => {
   const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
   const visibilityStart = source.indexOf("  const crossbowInHand =");
-  const visibilityEnd = source.indexOf("  if (crossbowInHand) {", visibilityStart);
+  const visibilityEnd = source.indexOf("  if (crossbowInHand || bowInHand) {", visibilityStart);
   assert.ok(visibilityStart >= 0 && visibilityEnd > visibilityStart);
   const worldSword = new Group();
   const equipmentVisuals = {
     viewGuardSword: {},
     crossbow: {},
     viewCrossbow: {},
+    bow: {},
+    viewBow: {},
     torch: {},
     viewTorch: {},
   };
@@ -235,12 +304,17 @@ test("sword guard pose is third-person only and its scale resets on release", ()
     playerGuarding: true,
     thirdPersonView: false,
     godMapViewActive: false,
+    playerBowShotPending: false,
+    playerBowDrawProgress: 0,
+    playerBowReleasePull: 0,
+    playerBowReleaseRemaining: 0,
+    npcAttackDuration: 0.5,
     playerArmParts: [],
     setPlayerArmPartsVisible() {},
     playerEquipmentVisuals: equipmentVisuals,
   };
   const updateVisibility = () =>
-    runInNewContext(source.slice(visibilityStart, visibilityEnd), visibilityContext);
+    runInNewContext(`(() => { ${source.slice(visibilityStart, visibilityEnd)} })()`, visibilityContext);
   updateVisibility();
   assert.equal(worldSword.visible, false);
   assert.equal(equipmentVisuals.viewGuardSword.visible, true);
@@ -272,7 +346,7 @@ test("sword guard pose is third-person only and its scale resets on release", ()
       },
     },
   };
-  const update = () => runInNewContext(source.slice(start, end), context);
+  const update = () => runInNewContext(`(() => { ${source.slice(start, end)} })()`, context);
   update();
   assert.equal(poseCalls, 1);
   assert.equal(sword.scale.x, 1 / 1.2);
@@ -290,6 +364,51 @@ test("sword guard pose is third-person only and its scale resets on release", ()
   context.godMapViewActive = true;
   update();
   assert.equal(poseCalls, 1);
+});
+
+test("original arm parts are hidden when holding a ranged weapon in first person", () => {
+  const source = readFileSync(new URL("../src/core/main-loop.js", import.meta.url), "utf8");
+  const start = source.indexOf("  const crossbowInHand =");
+  const end = source.indexOf("  if (crossbowInHand || bowInHand) {", start);
+  assert.ok(start >= 0 && end > start);
+  const parts = Array.from({ length: 8 }, () => new Mesh(new Geometry(), new Material({})));
+  const context = {
+    playerEquipment: { crossbow: false, bow: false, torch: false },
+    playerSwordTransitionTimer: 0,
+    playerSword: {},
+    swordInHand: false,
+    playerGuarding: false,
+    thirdPersonView: false,
+    godMapViewActive: false,
+    playerBowShotPending: false,
+    playerBowDrawProgress: 0,
+    playerBowReleasePull: 0,
+    playerBowReleaseRemaining: 0,
+    npcAttackDuration: 0.5,
+    playerArmParts: parts,
+    setPlayerArmPartsVisible: loadFactory("../src/render/player-equipment.js", "setPlayerArmPartsVisible"),
+    playerEquipmentVisuals: {
+      viewGuardSword: {}, crossbow: {}, viewCrossbow: {}, bow: {}, viewBow: {}, torch: {}, viewTorch: {},
+      updateBowDraw() {},
+    },
+  };
+  const update = () => runInNewContext(`(() => { ${source.slice(start, end)} })()`, context);
+  update();
+  assert.ok(parts.every((part) => part.visible));
+  context.playerEquipment.crossbow = true;
+  update();
+  assert.ok(parts.every((part) => !part.visible));
+  context.playerEquipment.crossbow = false;
+  context.playerEquipment.bow = true;
+  update();
+  assert.ok(parts.every((part) => !part.visible));
+  context.thirdPersonView = true;
+  update();
+  assert.ok(parts.every((part) => part.visible));
+  context.thirdPersonView = false;
+  context.playerSwordTransitionTimer = 0.1;
+  update();
+  assert.ok(parts.every((part) => part.visible));
 });
 
 test("third-person torch matches soldier arm direction, stays upright and restores first-person attachment", () => {

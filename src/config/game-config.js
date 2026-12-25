@@ -26,6 +26,11 @@ export const population = Object.freeze({
   testSpawnCapacity: 280,
 });
 
+export const banditCamp = Object.freeze({
+  initialMinimum: 5,
+  maximum: 8,
+});
+
 export const siege = Object.freeze({
   soldierSpawnMinSeconds: 15,
   soldierSpawnMaxSeconds: 60,
@@ -98,6 +103,7 @@ export const combat = Object.freeze({
   shieldDefenseBonus: 1,
   npcWeaponAttackBonus: Object.freeze([12, 12, 15, 12]), // sword, spear, crossbow, bow
   npcSpearHeavyArmorBonus: 2,
+  npcSpearMountedBonus: 3,
   attackDuration: 0.5,
   corpseLifetime: 300,
   movementSpeedMultiplier: 1.3,
@@ -135,7 +141,7 @@ export const npcRunStates = Object.freeze([
 
 export const dayNight = Object.freeze({
   phaseDurationSeconds: 180,
-  initialPhase: 0.75,
+  initialPhase: 0.25,
 });
 
 export const weather = Object.freeze({
