@@ -12307,6 +12307,7 @@ function updateOutlyingGateRockAssignments() {
       castle,
       npcCrowd,
       playerCombatant,
+      isPlayerOutlyingCastleEnemy(),
     );
     if (attackers.length === 0) continue;
     const defenders = getOutlyingRockDefenders(
@@ -12333,13 +12334,19 @@ function getOffscreenRecruitRockAssignment(npc) {
     !assignment ||
     (
       !assignment.target.playerRecruited &&
-      !(assignment.target.isPlayer && assignment.target.testEnemyMode)
+      !(
+        assignment.target.isPlayer &&
+        (assignment.target.testEnemyMode || isPlayerOutlyingCastleEnemy())
+      )
     )
   ) return null;
   return {
     targetIndex: assignment.target.index,
     targetGeneration: assignment.target.generation ?? 0,
     rank: assignment.rank,
+    playerIsEnemy:
+    assignment.target.isPlayer &&
+    (assignment.target.testEnemyMode || isPlayerOutlyingCastleEnemy()),
   };
 }
 
@@ -13988,7 +13995,10 @@ if (typeof Worker !== "undefined") {
             if (
               (
                 !rockTarget.playerRecruited &&
-                !(rockTarget.isPlayer && rockTarget.testEnemyMode)
+                !(
+                  rockTarget.isPlayer &&
+                  (rockTarget.testEnemyMode || isPlayerOutlyingCastleEnemy())
+                )
               ) ||
               !assignment || assignment.target !== rockTarget ||
               !areOpposingFactions(attacker, rockTarget) ||
@@ -15342,12 +15352,16 @@ function isOutlyingGateUnderAttack(castle) {
 function isPlayerHostileNearOutlyingCastle(castle, x, z, radius) {
   return Boolean(
     gameStarted &&
-    playerEnemyMode &&
+    isPlayerOutlyingCastleEnemy() &&
     playerCombatant.alive &&
     playerCombatant.isPlayer &&
     getNPCFaction(playerCombatant) !== castle.faction &&
     Math.hypot(playerCombatant.x - x, playerCombatant.z - z) <= radius
   );
+}
+
+function isPlayerOutlyingCastleEnemy() {
+  return !thirdPersonTestMode || playerEnemyMode;
 }
 
 function hasCentralCastleEnemy() {

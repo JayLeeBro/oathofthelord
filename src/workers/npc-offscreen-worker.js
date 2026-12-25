@@ -2503,7 +2503,10 @@ function updateOffscreenRecruitRockDefense(simulation, delta) {
     !target?.alive ||
     (
       !target.playerRecruited &&
-      !(target.isPlayer && target.testEnemyMode)
+      !(
+        target.isPlayer &&
+        (target.testEnemyMode || assignment.playerIsEnemy === true)
+      )
     ) ||
     (target.generation ?? 0) !== assignment.targetGeneration ||
     areAlliedFactions(target.faction, simulation.faction)

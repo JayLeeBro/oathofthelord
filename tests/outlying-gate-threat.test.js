@@ -31,6 +31,7 @@ function createHarness() {
       alive: true, isPlayer: true, faction: "lord", x: 174, z: 200,
     },
     playerEnemyMode: false,
+    thirdPersonTestMode: true,
     gameStarted: true,
     gateAnimationDamping: 1,
     castleOwner: "lord",
@@ -69,6 +70,14 @@ test("F4 enemy mode closes a hostile outlying gate only while enabled", () => {
   context.update(0.1);
   assert.equal(castle.gateTargetOpenAmount, 1);
   assert.equal(castle.gateThreatClosed, false);
+});
+
+test("normal mode treats the player as a hostile outlying gate threat", () => {
+  const { context, castle } = createHarness();
+  context.thirdPersonTestMode = false;
+  context.update(0.1);
+  assert.equal(castle.gateTargetOpenAmount, 0);
+  assert.equal(castle.gateThreatClosed, true);
 });
 
 test("allied, inactive or dead players do not close the gate", () => {
@@ -287,9 +296,17 @@ test("stale Worker gate commands cannot close a safe gate or open it into danger
 
 test("F4 enemy mode exposes a hostile player as an outlying gate threat", () => {
   const { context, castle } = createHarness();
-  const start = source.indexOf("function isOutlyingGateUnderAttack(");
-  const end = source.indexOf("\n}\n", start);
-  assert.ok(start >= 0 && end > start);
+  const gateStart = source.indexOf("function isOutlyingGateUnderAttack(");
+  const gateEnd = source.indexOf("\n}\n", gateStart);
+  const playerThreatStart = source.indexOf("function isPlayerHostileNearOutlyingCastle(");
+  const playerThreatEnd = source.indexOf("\n}\n", playerThreatStart);
+  const playerEnemyStart = source.indexOf("function isPlayerOutlyingCastleEnemy(");
+  const playerEnemyEnd = source.indexOf("\n}\n", playerEnemyStart);
+  assert.ok(
+    gateStart >= 0 && gateEnd > gateStart &&
+    playerThreatStart >= 0 && playerThreatEnd > playerThreatStart &&
+    playerEnemyStart >= 0 && playerEnemyEnd > playerEnemyStart,
+  );
   context.getOutlyingWorldPosition = (currentCastle) => ({
     x: currentCastle.x,
     z: currentCastle.z - currentCastle.wallHalfExtent - 1.25,
@@ -299,7 +316,10 @@ test("F4 enemy mode exposes a hostile player as an outlying gate threat", () => 
   context.playerCombatant.x = castle.x;
   context.playerCombatant.z = castle.z - castle.wallHalfExtent - 1.25;
   runInNewContext(
-    `${source.slice(source.indexOf("function isPlayerHostileNearOutlyingCastle("), end + 2)}\nthis.isUnderAttack = isOutlyingGateUnderAttack;`,
+    `${source.slice(gateStart, gateEnd + 2)}
+    ${source.slice(playerThreatStart, playerThreatEnd + 2)}
+    ${source.slice(playerEnemyStart, playerEnemyEnd + 2)}
+    this.isUnderAttack = isOutlyingGateUnderAttack;`,
     context,
   );
   assert.equal(context.isUnderAttack(castle), false);

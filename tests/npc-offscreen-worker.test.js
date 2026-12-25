@@ -4249,11 +4249,12 @@ test("offscreen outlying gate rocks target hostile recruits but not friendly rec
   }
 });
 
-test("offscreen outlying gate rocks target the player only in F4 enemy mode", () => {
-  for (const [guardFaction, testEnemyMode, shouldAttack] of [
-    ["redstone-legion", true, true],
-    ["redstone-legion", false, false],
-    ["lord", true, false],
+test("offscreen outlying gate rocks target players in normal or F4 enemy mode", () => {
+  for (const [guardFaction, testEnemyMode, playerIsEnemy, shouldAttack] of [
+    ["redstone-legion", true, false, true],
+    ["redstone-legion", false, true, true],
+    ["redstone-legion", false, false, false],
+    ["lord", true, true, false],
   ]) {
     const worker = createWorkerHarness(0.9);
     worker.dispatch(createSimulation({
@@ -4267,6 +4268,7 @@ test("offscreen outlying gate rocks target the player only in F4 enemy mode", ()
         targetIndex: PLAYER_COMBATANT_INDEX,
         targetGeneration: 0,
         rank: 0,
+        playerIsEnemy,
       },
       route: [{ x: -5, z: -30 }],
     }));

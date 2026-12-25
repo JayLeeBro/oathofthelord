@@ -568,6 +568,15 @@ test("outlying ground patrols use separate slots at shared waypoints", () => {
       ),
       [attacker],
     );
+    assert.deepEqual(
+      getOutlyingGateAttackers(
+        castle,
+        [attacker, unrelatedAttacker],
+        hostilePlayer,
+        true,
+      ),
+      [hostilePlayer, attacker],
+    );
     hostilePlayer.testEnemyMode = true;
     assert.deepEqual(
       getOutlyingGateAttackers(

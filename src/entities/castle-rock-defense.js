@@ -1,4 +1,9 @@
-export function getOutlyingGateAttackers(castle, combatants, player = null) {
+export function getOutlyingGateAttackers(
+  castle,
+  combatants,
+  player = null,
+  playerIsEnemy = false,
+) {
   if (
     castle.gateDestroyed ||
     castle.gateOpenAmount >= 0.95
@@ -20,7 +25,7 @@ export function getOutlyingGateAttackers(castle, combatants, player = null) {
     }
   }
   if (
-    player?.testEnemyMode === true &&
+    (playerIsEnemy || player?.testEnemyMode === true) &&
     player?.alive &&
     player.isPlayer &&
     player.faction !== castle.faction &&
