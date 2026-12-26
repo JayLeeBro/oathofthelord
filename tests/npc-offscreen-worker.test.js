@@ -374,6 +374,46 @@ function createSimulation(overrides = {}) {
   };
 }
 
+test("offscreen retaliation countdown is not reset by unchanged main-thread state", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    retaliationTimer: 3,
+    retaliationTargetIndex: -1,
+    retaliationRevision: 1,
+  }));
+  worker.tick();
+  assert.equal(worker.getSimulationState(1).retaliationTimer, 2.5);
+
+  worker.dispatch({
+    type: "sync-states",
+    states: [{
+      index: 1,
+      generation: 0,
+      retaliationTimer: 3,
+      retaliationTargetIndex: -1,
+      retaliationRevision: 1,
+    }],
+  });
+  const updates = worker.tick().find((message) => message.type === "updates");
+  assert.equal(worker.getSimulationState(1).retaliationTimer, 2);
+  assert.equal(updates.updates[0].retaliationTimer, 2);
+  assert.equal(updates.updates[0].retaliationTargetIndex, -1);
+  assert.equal(updates.updates[0].retaliationRevision, 1);
+
+  worker.dispatch({
+    type: "sync-states",
+    states: [{
+      index: 1,
+      generation: 0,
+      retaliationTimer: 3,
+      retaliationTargetIndex: 42,
+      retaliationRevision: 2,
+    }],
+  });
+  assert.equal(worker.getSimulationState(1).retaliationTimer, 3);
+  assert.equal(worker.getSimulationState(1).retaliationTargetIndex, 42);
+});
+
 test("central nomad worker pauses only after arrival then chooses a new ground point", () => {
   const worker = createWorkerHarness(0);
   worker.dispatch(createSimulation({
@@ -1021,6 +1061,81 @@ test("adding and removing a camp synchronizes navigation and sight for sleeping 
   assert.equal(navigation.lineOfSightBoxes[0].sceneObjectId, "other");
 });
 
+test("scene obstacles registered before a sleeping NPC are applied to its navigation", () => {
+  const worker = createWorkerHarness();
+  const boxes = [{
+    sceneObjectId: "bandit-camp-0",
+    minX: 105, maxX: 109, minY: 0, maxY: 3, minZ: 197, maxZ: 203,
+  }];
+  worker.dispatch({
+    type: "add-scene-obstacle",
+    id: "bandit-camp-0",
+    boxes,
+    lineOfSightBoxes: boxes,
+  });
+  worker.dispatch(createSimulation({
+    role: "bandit",
+    faction: "bandit",
+    banditCampId: 0,
+    banditCampMode: "village-raid",
+    x: 100,
+    z: 200,
+    campRaidVillageX: 220,
+    campRaidVillageZ: 200,
+    goalX: 220,
+    goalZ: 200,
+    aiState: "village-raid",
+    route: [],
+  }));
+
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.ok(
+    simulation.navigation.boxes.some(
+      (box) => box.sceneObjectId === "bandit-camp-0",
+    ),
+  );
+  assert.ok(
+    simulation.navigation.lineOfSightBoxes.some(
+      (box) => box.sceneObjectId === "bandit-camp-0",
+    ),
+  );
+  assert.equal(
+    worker.isWalkable(simulation.navigation, 107, 200),
+    false,
+  );
+  assert.equal(
+    worker.isSegmentWalkable(simulation.navigation, 100, 200, 136, 200),
+    false,
+  );
+  assert.ok(simulation.path.length > 0);
+  let previousX = simulation.x;
+  let previousZ = simulation.z;
+  for (const waypoint of simulation.path) {
+    assert.equal(
+      worker.isSegmentWalkable(
+        simulation.navigation,
+        previousX,
+        previousZ,
+        waypoint.x,
+        waypoint.z,
+      ),
+      true,
+    );
+    previousX = waypoint.x;
+    previousZ = waypoint.z;
+  }
+
+  worker.dispatch({
+    type: "remove-scene-obstacle",
+    id: "bandit-camp-0",
+  });
+  assert.equal(
+    worker.isWalkable(simulation.navigation, 107, 200),
+    true,
+  );
+});
+
 test("relocating a horse replaces its offscreen navigation and sight obstacles", () => {
   const worker = createWorkerHarness();
   const simulation = createSimulation();
@@ -1342,6 +1457,43 @@ test("offscreen camp bandits and villagers use full paths around large static ob
     assert.ok(planned, `${scenario.name} must use a complete path`);
     assert.ok(arrived, `${scenario.name} must reach its destination`);
   }
+});
+
+test("offscreen camp bandits adopt the reachable endpoint when an activity goal is inside an obstacle", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch({
+    type: "static-obstacles",
+    bounds: new Float64Array([106, 110, 0, 3, 198, 202]),
+  });
+  worker.dispatch(createSimulation({
+    x: 100, z: 200, goalX: 108, goalZ: 200, route: [],
+    role: "bandit", faction: "bandit", banditCampId: 0, banditCampMode: "camp",
+    campX: 100, campZ: 200, campSlot: 0, campRandomState: 42,
+    campActivity: "patrol", campTaskPhase: "travel", campTaskTimer: 30,
+    campGoalX: 108, campGoalZ: 200, aiState: "camp-patrol",
+  }));
+
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.notDeepEqual(
+    { x: simulation.goalX, z: simulation.goalZ },
+    { x: 108, z: 200 },
+  );
+  assert.deepEqual(
+    { x: simulation.campGoalX, z: simulation.campGoalZ },
+    { x: simulation.goalX, z: simulation.goalZ },
+  );
+  assert.equal(
+    worker.isWalkable(simulation.navigation, simulation.goalX, simulation.goalZ),
+    true,
+  );
+  assert.ok(simulation.path.length > 0);
+
+  for (let tick = 0; tick < 30; tick += 1) {
+    if (worker.getSimulationState(1).campTaskPhase === "act") break;
+    worker.tick();
+  }
+  assert.equal(worker.getSimulationState(1).campTaskPhase, "act");
 });
 
 test("offscreen villagers do not replace a large-obstacle path with a road shortcut", () => {
@@ -3219,6 +3371,37 @@ test("offscreen terrain heights match the original hill formula around the plate
   }
 });
 
+test("remote expeditions keep moving when directly walkable segments exceed the A* budget", () => {
+  const worker = createWorkerHarness();
+  for (let index = 1; index <= 12; index += 1) {
+    const z = 100 + index * 2;
+    worker.dispatch(createSimulation({
+      index,
+      x: 200,
+      z,
+      speed: 2,
+      goalX: 400,
+      goalZ: z,
+      route: [],
+      factionExpedition: true,
+      factionDeparted: true,
+      targetCastleId: `enemy-${index}`,
+      castleTarget: { x: 400, z, attackRadius: 0 },
+    }));
+  }
+
+  for (let tick = 0; tick < 75; tick += 1) {
+    worker.tick();
+    assert.equal(worker.pathFindCalls(), 0, `tick ${tick}`);
+    for (let index = 1; index <= 12; index += 1) {
+      const simulation = worker.getSimulationState(index);
+      assert.equal(simulation.moving, true, `expedition ${index}, tick ${tick}`);
+      assert.ok(simulation.path.length > 0, `expedition ${index}, tick ${tick}`);
+      assert.ok(simulation.x > 200, `expedition ${index}, tick ${tick}`);
+    }
+  }
+});
+
 const typedCombatantFields = [
   "index",
   "x",
@@ -4733,7 +4916,7 @@ test("worker applies transferable combatant snapshots", () => {
   assert.ok(message);
 });
 
-test("offscreen ranged units detect illuminated targets without firing beyond attack range", () => {
+test("offscreen ranged units fire within the illuminated vision range", () => {
   const worker = createWorkerHarness();
   worker.dispatch(createSimulation({
     index: 1,
@@ -4762,13 +4945,56 @@ test("offscreen ranged units detect illuminated targets without firing beyond at
     }],
   });
 
-  const message = worker.tick().find((entry) => entry.type === "updates");
+  let message;
+  let fired = false;
+  for (let tick = 0; tick < 15 && !fired; tick += 1) {
+    message = worker.tick().find((entry) => entry.type === "updates");
+    fired = message.actions.some((action) => action.targetIndex === 2);
+  }
   assert.equal(message.updates[0].state.targetIndex, 2);
-  assert.equal(message.actions.some((action) => action.targetIndex === 2), false);
-  assert.ok(message.updates[0].x > 0);
+  assert.equal(fired, true);
+  assert.equal(worker.getSimulationState(1).x, 0);
 });
 
-test("offscreen outlying wall guards detect illuminated targets without extending firing range", () => {
+test("offscreen ground ranged attackers include illumination in central wall firing range", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    index: 1,
+    faction: "lord",
+    x: 0,
+    z: -90,
+    weaponType: 3,
+    visionRange: 50,
+    rangedVisionRange: 50,
+    goalX: 0,
+    goalZ: -90,
+    route: [],
+    stationaryAtGoal: true,
+  }));
+  worker.dispatch({
+    type: "sync-combatants",
+    replace: true,
+    final: true,
+    combatants: [{
+      index: 2,
+      x: 0,
+      z: -30,
+      groundY: 0,
+      faction: "enemy",
+      alive: true,
+      weaponType: 0,
+      visibilityRange: 20,
+      insideCentralCastle: true,
+      onCentralWall: true,
+      garrisonLevel: "wall",
+    }],
+  });
+
+  const message = worker.tick().find((entry) => entry.type === "updates");
+  assert.equal(message.updates[0].state.targetIndex, 2);
+});
+
+test("offscreen outlying wall guards include illumination in firing range", () => {
   const worker = createWorkerHarness();
   const attacker = {
     index: 2,
@@ -4806,7 +5032,6 @@ test("offscreen outlying wall guards detect illuminated targets without extendin
   const update = message.updates[0];
   assert.equal(update.state.targetIndex, 2);
   assert.equal(update.aiState, "engage");
-  assert.equal(message.actions.length, 0);
 });
 
 test("offscreen worker advances NPC routes without main-thread frames", () => {
@@ -9357,7 +9582,7 @@ test("offscreen arrows ignore navigation-only parapets but respect sight-blockin
   assert.equal(worker.hasClearRangedShot(groundShooter, guard), false);
 });
 
-test("offscreen ranged recruits approach an illuminated wall enemy without pathing into the wall", () => {
+test("offscreen ranged recruits use illuminated vision range to fire without entering the wall", () => {
   const worker = createWorkerHarness(0.9);
   const navigation = createSimulation().navigation;
   navigation.boxes = [{ minX: -30, maxX: 30, minZ: -32, maxZ: -28 }];
@@ -9378,18 +9603,13 @@ test("offscreen ranged recruits approach an illuminated wall enemy without pathi
   }], ["outer"]);
   const first = worker.tick().find((message) => message.type === "updates");
   assert.equal(first.updates[0].state.targetIndex, 2);
-  assert.equal(first.actions.length, 0);
-  assert.ok(first.updates[0].z > -65);
-  assert.ok(worker.getSimulationState(1).goalZ < -32);
   let fired = false;
-  for (let tick = 0; tick < 15; tick += 1) {
+  for (let tick = 0; tick < 15 && !fired; tick += 1) {
     const update = worker.tick().find((message) => message.type === "updates");
-    if (update.actions.some((action) => action.targetIndex === 2)) {
-      fired = true;
-      break;
-    }
+    fired = update.actions.some((action) => action.targetIndex === 2);
   }
   assert.equal(fired, true);
+  assert.ok(worker.getSimulationState(1).z < -32);
 });
 
 test("offscreen ground shots use the same near-target courtyard obstruction as visible launch", () => {
@@ -13007,6 +13227,35 @@ test("offscreen outlying expedition outside the city does not retreat to the hal
   assert.equal(update.aiState, "gate-guard");
   assert.equal(update.goalX, 10);
   assert.equal(update.goalZ, 0);
+});
+
+test("offscreen outlying expeditions face their source gate while guarding", () => {
+  const worker = createWorkerHarness();
+  worker.dispatch(createSimulation({
+    x: 97,
+    z: 206.5,
+    heading: 0,
+    sourceCastleId: "outer-castle",
+    departingSource: true,
+    factionExpedition: true,
+    expeditionSourceGateOpen: false,
+    expeditionSourceX: 100,
+    expeditionSourceZ: 200,
+    expeditionSourceExtent: 10,
+    expeditionSourceRotationCosine: 1,
+    expeditionSourceRotationSine: 0,
+    insideOutlyingCastleIds: ["outer-castle"],
+    gateGuardX: 97,
+    gateGuardZ: 206.5,
+    goalX: 97,
+    goalZ: 206.5,
+    route: [],
+  }));
+
+  const update = worker.tick()
+    .find((entry) => entry.type === "updates")
+    .updates[0];
+  assert.equal(update.heading, Math.atan2(-3, 18.55));
 });
 
 test("offscreen special duties keep their target ahead of old patrol routes", () => {

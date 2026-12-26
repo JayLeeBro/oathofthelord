@@ -19,6 +19,10 @@ const source = readFileSync(
 const rangedLineOfSightSource = source.match(
   /function hasRangedLineOfSight\(shooter, target\) \{[\s\S]*?\n\}/,
 )?.[0];
+const targetRangeFunctionsSource = [
+  source.match(/function getNPCTargetVisionRange\(npc, target, baseRange\) \{[\s\S]*?\n\}/)?.[0],
+  source.match(/function getNPCAttackRange\(npc, target\) \{[\s\S]*?\n\}/)?.[0],
+].filter(Boolean).join("\n");
 
 test("central tower projectiles pass through gaps but hit each rotated merlon", () => {
   const scale = 0.4;
@@ -153,6 +157,26 @@ test("nearest visible enemy selection skips line-of-sight checks for farther tar
   runInNewContext(source.slice(start, end), context);
   assert.equal(context.findVisibleArmedEnemy({ x: 0, z: 0, groundY: 0 }, 10), near);
   assert.deepEqual(checked, [1, 3]);
+});
+
+test("ranged NPC firing range tracks vision and target illumination", () => {
+  const ranges = { base: 30, visibility: 20 };
+  const context = {
+    getNPCBaseVisionRange: () => ranges.base,
+    getNPCVisibilityRange: () => ranges.visibility,
+  };
+  runInNewContext(
+    `${targetRangeFunctionsSource}\nthis.getTargetVisionRange = getNPCTargetVisionRange; this.getAttackRange = getNPCAttackRange;`,
+    context,
+  );
+  const rangedNPC = { weaponType: 3 };
+  const litTarget = { alive: true };
+  assert.equal(context.getTargetVisionRange(rangedNPC, litTarget, ranges.base), 50);
+  assert.equal(context.getAttackRange(rangedNPC, litTarget), 50);
+  ranges.base = 25;
+  ranges.visibility = 10;
+  assert.equal(context.getTargetVisionRange(rangedNPC, litTarget, ranges.base), 35);
+  assert.equal(context.getAttackRange(rangedNPC, litTarget), 35);
 });
 
 test("central wall archers respect wall collision in high-frequency mode", () => {

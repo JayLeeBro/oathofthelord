@@ -240,6 +240,69 @@ test("central expedition wake does not replace active combat with guard pose", (
   assert.equal(npc.aiState, "engage");
 });
 
+test("visible central expeditions face the gate while guarding the hall", () => {
+  const code = [
+    readMainFunction("engageVisibleGuardDutyEnemy", "updateVisibleFactionExpedition"),
+    readMainFunction("updateVisibleFactionExpedition", "moveNPCTo"),
+    readMainFunction("updateCentralExpeditionGuardPose", "isInteriorGroundGateGuard"),
+  ].join("\n");
+  const npc = {
+    index: 1, x: 3, z: 5, alive: true, renderActive: true,
+    factionExpedition: true, factionDeparted: false, sourceCastleId: "central",
+    aiState: "move-to-gate-guard", aiDecisionTimer: 1, targetIndex: -1,
+    navPath: [], navPathPending: false, navPathRequestId: -1,
+    combatActive: false,
+  };
+  const context = {
+    npc, npcCrowd: [null, npc], hasCrossedCentralGate,
+    gateFaceZ: -30, gateDoorInset: 0.5,
+    tryAssignPostCombatCentralSiege() {},
+    retargetExpeditionCrossingCentral() {},
+    isExpeditionSourceGateOpen: () => false,
+    findNearestInteriorCentralAttacker: () => null,
+    getGateGuardPosition: () => ({ x: 3, z: 5 }),
+    moveNPCTo: () => 0,
+    getNPCCombatTarget: () => null,
+  };
+  runInNewContext(`${code}\nupdateVisibleFactionExpedition(npc, 0.5);`, context);
+  assert.equal(npc.aiState, "gate-guard");
+  assert.equal(npc.heading, Math.atan2(3, 35));
+});
+
+test("visible outlying expeditions face their source gate while guarding", () => {
+  const code = [
+    readMainFunction("engageVisibleGuardDutyEnemy", "updateVisibleFactionExpedition"),
+    readMainFunction("updateVisibleFactionExpedition", "moveNPCTo"),
+    readMainFunction("updateOutlyingExpeditionGuardPose", "isInteriorGroundGateGuard"),
+  ].join("\n");
+  const castle = {
+    id: "outer", x: 100, z: 200, wallHalfExtent: 10,
+    rotationCosine: 1, rotationSine: 0,
+  };
+  const npc = {
+    index: 1, x: 97, z: 206.5, alive: true, renderActive: true,
+    factionExpedition: true, factionDeparted: false, sourceCastleId: "outer",
+    aiState: "move-to-gate-guard", aiDecisionTimer: 1, targetIndex: -1,
+    navPath: [], navPathPending: false, navPathRequestId: -1,
+    combatActive: false,
+  };
+  const context = {
+    npc, npcCrowd: [null, npc], hasCrossedCentralGate,
+    gateFaceZ: -30, gateDoorInset: 0.5,
+    tryAssignPostCombatCentralSiege() {},
+    retargetExpeditionCrossingCentral() {},
+    isExpeditionSourceGateOpen: () => false,
+    findNearestInteriorOutlyingAttacker: () => null,
+    isPhysicallyInsideOutlyingCastle: () => true,
+    outlyingCastlesById: new Map([["outer", castle]]),
+    moveNPCTo: () => 0,
+    getNPCCombatTarget: () => null,
+  };
+  runInNewContext(`${code}\nupdateVisibleFactionExpedition(npc, 0.5);`, context);
+  assert.equal(npc.aiState, "gate-guard");
+  assert.equal(npc.heading, Math.atan2(-3, 18.55));
+});
+
 test("central expeditions outside the gate continue departure when it closes", () => {
   const code = [
     readMainFunction("engageVisibleGuardDutyEnemy", "updateVisibleFactionExpedition"),

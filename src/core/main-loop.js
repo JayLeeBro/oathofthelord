@@ -240,7 +240,8 @@ import {
 } from "../entities/npc-ranged-recovery.js";
 import { shouldStartCentralSiegeAfterCombat } from "../entities/npc-central-post-combat.js";
 import {
-  getNPCMeleeAttackRange,
+  getNPCAttackRangeForTarget,
+  getNPCSpearHitTolerance,
   NPC_RANGED_MELEE_SWITCH_DISTANCE,
   shouldSwitchRangedNPCToMelee,
 } from "../entities/npc-melee-range.js";
@@ -11223,13 +11224,16 @@ function getExpeditionSourceExitTarget(sourceCastleId) {
     return { x: 0, z: gateZ - 10 };
   }
   const castle = outlyingCastlesById.get(sourceCastleId);
-  return castle
-    ? getOutlyingWorldPosition(
-        castle,
-        0,
-        -castle.wallHalfExtent - 10,
-      )
-    : null;
+  if (!castle) return null;
+  // 出口設在城門斜坡底端前方的道路上，避免遠征軍擠在斜坡上。
+  const rampBottomLocalZ = castle.ramp
+    ? castle.ramp.centerZ - castle.ramp.length / 2
+    : -castle.wallHalfExtent - 14;
+  return getOutlyingWorldPosition(
+    castle,
+    0,
+    rampBottomLocalZ - 2,
+  );
 }
 
 function isExpeditionSourceGateOpen(sourceCastleId) {
@@ -11435,7 +11439,8 @@ function spawnFactionExpeditionUnit(
     groupAttackTarget?.alive &&
     (groupAttackTarget.generation ?? 0) ===
       groupAttackOrder.targetGeneration &&
-    isFactionExpeditionGroundTarget(npc, groupAttackTarget)
+    isFactionExpeditionGroundTarget(npc, groupAttackTarget) &&
+    isWithinFactionGroupAttackReach(npc, groupAttackTarget)
   ) {
     npc.factionExpeditionGroupTargetIndex = groupAttackOrder.targetIndex;
     npc.factionExpeditionGroupTargetGeneration =
@@ -11594,6 +11599,7 @@ function updateBanditCampReplenishment(delta) {
   cachedLineOfSightBoxes = null;
   npcOffscreenWorker.postMessage({
     type: "add-scene-obstacle",
+    id: `bandit-camp-${camp.id}`,
     boxes: camp.collisionBoxes,
     lineOfSightBoxes: camp.collisionBoxes.filter(blocksRangedLineOfSight),
   });
@@ -11766,6 +11772,9 @@ function updateBanditCampSchedules(delta) {
         }
         cachedLineOfSightBoxes = null;
         npcOffscreenWorker?.postMessage({ type: "remove-scene-obstacle", id });
+        const obstacles = [...navMeshObstacleBoxes, ...treeObstacles];
+        if (npcPathWorker) sendStaticObstacles(npcPathWorker, obstacles);
+        npcOffscreenWorker?.replaceStaticObstacles(obstacles);
         rainWeather.invalidateRainOccluders();
         disposeBanditCamp(camp.root);
         banditCamps.splice(campIndex, 1);
@@ -12872,7 +12881,7 @@ let thirdPersonView = false;
 let playerEnemyMode = false;
 let playerTestVulnerable = false;
 let thirdPersonTestMode =
-  (new URLSearchParams(window.location.search).get("testmode") ?? "0") === "1";
+  (new URLSearchParams(window.location.search).get("testmode") ?? "1") === "1";
 document.body.classList.toggle("test-mode", thirdPersonTestMode);
 function advancePlayerEnemyTestMode() {
   if (!playerEnemyMode) {
@@ -13531,6 +13540,7 @@ if (typeof Worker !== "undefined") {
     npcNavigationPendingCount = 0;
   });
   npcOffscreenWorker = createNPCOffscreenWorkerPool();
+  npcOffscreenWorker.postMessage({ type: "pause", paused: true });
   function copyOffscreenNPCPath(path, pathBuffer) {
     if (pathBuffer instanceof ArrayBuffer) {
       const coordinates = new Float64Array(pathBuffer);
@@ -13721,6 +13731,14 @@ if (typeof Worker !== "undefined") {
       npc.groundY = update.groundY;
       npc.heading = update.heading;
       npc.moving = update.moving;
+      if (
+        update.retaliationRevision === (npc.retaliationRevision ?? 0) &&
+        Number.isInteger(update.retaliationTargetIndex) &&
+        Number.isFinite(update.retaliationTimer)
+      ) {
+        npc.retaliationTargetIndex = update.retaliationTargetIndex;
+        npc.retaliationTimer = Math.max(0, update.retaliationTimer);
+      }
       if (staleNomadOrder) {
         npc.navPath.length = 0;
         npc.navPathPending = false;
@@ -14755,7 +14773,6 @@ function applyNPCOffscreenState(npc, state) {
     if (state[key] !== undefined) npc[key] = state[key];
   }
   if (state.stuckFailsafeSeconds > 0) {
-    npc.stuckFailsafeAttemptFrames = 2;
     npc.stuckFailsafeGoalX = state.goalX;
     npc.stuckFailsafeGoalZ = state.goalZ;
   }
@@ -15337,6 +15354,7 @@ function getNPCOffscreenState(npc) {
     rangedResumeAiState: npc.rangedResumeAiState,
     retaliationTargetIndex: npc.retaliationTargetIndex,
     retaliationTimer: npc.retaliationTimer,
+    retaliationRevision: npc.retaliationRevision ?? 0,
     health: npc.health,
     maxHealth: npc.maxHealth,
     fallProgress: npc.fallProgress,
@@ -15875,6 +15893,7 @@ function syncOffscreenNPCWorld() {
           faction: getNPCFaction(npc),
           retaliationTimer: npc.retaliationTimer,
           retaliationTargetIndex: npc.retaliationTargetIndex,
+          retaliationRevision: npc.retaliationRevision ?? 0,
           sourceCastleId: npc.sourceCastleId,
           departingSource: Boolean(
             npc.factionExpedition &&
@@ -16128,13 +16147,11 @@ function getNPCTargetVisionRange(npc, target, baseRange) {
 }
 
 function getNPCAttackRange(npc, target) {
-  return npc.weaponType >= 2
-    ? getNPCBaseVisionRange(npc)
-    : getNPCTargetVisionRange(
-        npc,
-        target,
-        getNPCBaseVisionRange(npc),
-      );
+  return getNPCTargetVisionRange(
+    npc,
+    target,
+    getNPCBaseVisionRange(npc),
+  );
 }
 
 function isOnWall(npc) {
@@ -18166,9 +18183,14 @@ function updateNPCStuckDetection(npc, targetX, targetZ, delta) {
 }
 
 function updateVisibleStuckFailsafe(npc, delta) {
-  const attemptingMovement =
-    gameStarted && npc.alive && npc.stuckFailsafeAttemptFrames > 0;
-  if (npc.stuckFailsafeAttemptFrames > 0) npc.stuckFailsafeAttemptFrames -= 1;
+  const hasUnreachedGoal =
+    Number.isFinite(npc.stuckFailsafeGoalX) &&
+    Number.isFinite(npc.stuckFailsafeGoalZ) &&
+    Math.hypot(
+      npc.stuckFailsafeGoalX - npc.x,
+      npc.stuckFailsafeGoalZ - npc.z,
+    ) > NPC_STUCK_MIN_MOVEMENT_DISTANCE;
+  const attemptingMovement = gameStarted && npc.alive && hasUnreachedGoal;
   const centralWallPatrol =
     !npc.homeCastleId && npc.wallSide >= 0 && npc.groundY >= wallTopY - 0.1;
   if (!updateNPCStuckFailsafe(
@@ -18635,6 +18657,11 @@ function activateFactionExpeditionGroupTarget(member, target) {
   return true;
 }
 
+function isWithinFactionGroupAttackReach(member, target) {
+  return Math.hypot(target.x - member.x, target.z - member.z) <=
+    getNPCBaseVisionRange(member);
+}
+
 function issueFactionExpeditionGroupAttackOrder(npc, target) {
   if (
     !npc.factionExpedition ||
@@ -18670,7 +18697,8 @@ function issueFactionExpeditionGroupAttackOrder(npc, target) {
     if (
       !member.alive ||
       member.factionExpedition !== true ||
-      member.factionExpeditionBatchId !== batchId
+      member.factionExpeditionBatchId !== batchId ||
+      !isWithinFactionGroupAttackReach(member, target)
     ) continue;
     member.factionExpeditionGroupTargetIndex = target.index;
     member.factionExpeditionGroupTargetGeneration = targetGeneration;
@@ -18766,6 +18794,7 @@ function updateVisibleFactionExpedition(npc, delta) {
       npc.moving = false;
       npc.movementState = "idle";
     }
+    updateCentralExpeditionGuardPose(npc);
     return true;
   }
   const outlyingSourceCastle =
@@ -18828,6 +18857,7 @@ function updateVisibleFactionExpedition(npc, delta) {
       npc.moving = false;
       npc.movementState = "idle";
     }
+    updateOutlyingExpeditionGuardPose(npc, outlyingSourceCastle);
     return true;
   }
   const squadTarget = npc.factionExpedition &&
@@ -18952,6 +18982,7 @@ function updateVisibleFactionExpedition(npc, delta) {
       npc.moving = false;
       npc.movementState = "idle";
     }
+    updateOutlyingExpeditionGuardPose(npc, outlyingSourceCastle);
     return true;
   }
   if (
@@ -19093,7 +19124,6 @@ function moveNPCTo(npc, targetX, targetZ, delta, stoppingDistance = 0, preferDir
     Math.hypot(targetX - npc.x, targetZ - npc.z) >
     Math.max(0.35, stoppingDistance)
   ) {
-    npc.stuckFailsafeAttemptFrames = 4;
     npc.stuckFailsafeGoalX = targetX;
     npc.stuckFailsafeGoalZ = targetZ;
   }
@@ -23215,6 +23245,7 @@ function applyNPCDamage(attacker, target, damage, spawnEffects = true, projectil
   ) {
     target.retaliationTargetIndex = attacker.index;
     target.retaliationTimer = 3;
+    target.retaliationRevision = (target.retaliationRevision ?? 0) + 1;
     target.targetIndex = attacker.index;
     target.aiState = "engage";
     target.combatMode =
@@ -24409,7 +24440,7 @@ function engageNPC(npc, target, delta, forcedGroupTarget = null) {
     Math.abs(target.groundY - npc.groundY) > 0.9;
   const preferredRange = ranged
     ? Math.min(14, visionRange * 0.35)
-    : getNPCMeleeAttackRange(npc.weaponType);
+    : getNPCAttackRangeForTarget(npc.weaponType, target.isPlayer === true);
   const movingMeleeTarget =
     !ranged && canMoveWhileMeleeAttacking(npc, target);
   const expeditionRangedEncounter =
@@ -24719,7 +24750,7 @@ function engageNPC(npc, target, delta, forcedGroupTarget = null) {
     npc.rangedAimStallTimer = 0;
   }
   if (
-    distance > (ranged ? visionRange : getNPCMeleeAttackRange(npc.weaponType)) ||
+    distance > (ranged ? visionRange : getNPCAttackRangeForTarget(npc.weaponType, target.isPlayer === true)) ||
     (!ranged && heightDifference > 0.9) ||
     isGateBlockingAttack(npc, target) ||
     (ranged && !hasRangedLineOfSight(npc, target)) ||
@@ -25364,6 +25395,22 @@ function updateCentralExpeditionGuardPose(npc) {
   return true;
 }
 
+function updateOutlyingExpeditionGuardPose(npc, castle) {
+  if (
+    !castle ||
+    !npc.factionExpedition ||
+    npc.sourceCastleId !== castle.id ||
+    npc.factionDeparted ||
+    isExpeditionSourceGateOpen(castle.id) ||
+    (npc.combatActive && getNPCCombatTarget(npc.targetIndex)?.alive)
+  ) return false;
+  const gateLocalZ = -castle.wallHalfExtent - 2.05;
+  const gateX = castle.x + castle.rotationSine * gateLocalZ;
+  const gateZ = castle.z + castle.rotationCosine * gateLocalZ;
+  npc.heading = Math.atan2(npc.x - gateX, npc.z - gateZ);
+  return true;
+}
+
 function isInteriorGroundGateGuard(npc) {
   return (
     npc.alive &&
@@ -25692,7 +25739,7 @@ function updateNPCAttackProgress(npc, delta) {
       }
     } else if (
       Math.hypot(target.x - npc.x, target.z - npc.z) <=
-        getNPCMeleeAttackRange(npc.weaponType) + (npc.weaponType === 1 ? 0.1 : 0) &&
+        getNPCAttackRangeForTarget(npc.weaponType, target.isPlayer === true) + getNPCSpearHitTolerance(npc.weaponType, target.isPlayer === true) &&
       (
         npc.weaponType !== 1 ||
         Math.hypot(target.x - npc.x, target.z - npc.z) <= 1.9 ||
@@ -28714,7 +28761,6 @@ function interactWithCrosshairNPC() {
     return;
   }
   if (!thirdPersonTestMode && isNPCEnemyOfCastle(npc)) {
-    showToast("測試模式中才能了解敵人的想法。");
     return;
   }
   if (!canQueueNPCThought(npc, elapsed)) {
@@ -30865,37 +30911,25 @@ window.addEventListener("keydown", (event) => {
     }
     if (event.code === "Digit6" || event.code === "Numpad6") {
       event.preventDefault();
-      if (!thirdPersonTestMode) {
-        showToast("生成守軍僅限測試模式使用。");
-        return;
-      }
+      if (!thirdPersonTestMode) return;
       spawnTestNPC("soldier");
       return;
     }
     if (event.code === "Digit7" || event.code === "Numpad7") {
       event.preventDefault();
-      if (!thirdPersonTestMode) {
-        showToast("生成強盜僅限測試模式使用。");
-        return;
-      }
+      if (!thirdPersonTestMode) return;
       spawnTestNPC("bandit");
       return;
     }
     if (event.code === "Digit8" || event.code === "Numpad8") {
       event.preventDefault();
-      if (!thirdPersonTestMode) {
-        showToast("生成霜狼遠征軍僅限測試模式使用。");
-        return;
-      }
+      if (!thirdPersonTestMode) return;
       spawnTestFrostwolfExpedition();
       return;
     }
     if (event.code === "Digit9" || event.code === "Numpad9") {
       event.preventDefault();
-      if (!thirdPersonTestMode) {
-        showToast("生成游牧盜匪僅限測試模式使用。");
-        return;
-      }
+      if (!thirdPersonTestMode) return;
       spawnTestNPC("bandit", {
         faction: "nomad-bandit",
         nomadBandit: true,

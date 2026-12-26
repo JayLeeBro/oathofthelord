@@ -27,7 +27,8 @@ import {
 import { findRangedFiringPosition, isNomadRetreatPosition, isRangedSoldier, isRangedTargetSuppressed, prepareNomadArcherFiringPosition, prepareNomadArcherRetreat, updateRangedBlockedTimer } from "../entities/npc-ranged-recovery.js";
 import { shouldStartCentralSiegeAfterCombat } from "../entities/npc-central-post-combat.js";
 import {
-  getNPCMeleeAttackRange,
+  getNPCAttackRangeForTarget,
+  getNPCSpearHitTolerance,
   NPC_RANGED_MELEE_SWITCH_DISTANCE,
   shouldSwitchRangedNPCToMelee,
 } from "../entities/npc-melee-range.js";
@@ -351,6 +352,8 @@ const offscreenPathQueue = [];
 const OFFSCREEN_PATH_SLICE_MS = 4;
 let offscreenPathTimer = null;
 let navigationRevision = 0;
+const dynamicSceneObstacles = new Map();
+const staticObstacleBounds = new Set();
 const offscreenWorkerDebug = {
   tickCount: 0,
   lastTickDurationMs: 0,
@@ -369,6 +372,64 @@ const offscreenWorkerDebug = {
   maximumPathSliceMs: 0,
   pendingPaths: 0,
 };
+
+function hasStaticObstacleBounds(box) {
+  return staticObstacleBounds.has(
+    [
+      box.minX, box.maxX, box.minY, box.maxY, box.minZ, box.maxZ,
+    ].map((value) => Number.isFinite(value) ? value : "NaN").join(":"),
+  );
+}
+
+function indexStaticObstacleBounds() {
+  staticObstacleBounds.clear();
+  for (const box of staticObstacles.boxes) {
+    staticObstacleBounds.add(
+      [
+        box.minX, box.maxX, box.minY, box.maxY, box.minZ, box.maxZ,
+      ].map((value) => Number.isFinite(value) ? value : "NaN").join(":"),
+    );
+  }
+}
+
+function applyDynamicSceneObstacle(simulation, id, obstacle) {
+  const navigation = simulation.navigation;
+  if (!navigation) return;
+  navigation.boxes = (navigation.boxes ?? []).filter(
+    (box) => box.sceneObjectId !== id,
+  );
+  navigation.boxes.push(
+    ...obstacle.boxes.filter((box) => !hasStaticObstacleBounds(box)),
+  );
+  if (obstacle.lineOfSightBoxes.length > 0) {
+    navigation.lineOfSightBoxes = (
+      navigation.lineOfSightBoxes ?? []
+    ).filter((box) => box.sceneObjectId !== id);
+    navigation.lineOfSightBoxes.push(...obstacle.lineOfSightBoxes);
+  }
+}
+
+function addDynamicSceneObstacle(message) {
+  const id = message.id ??
+    message.boxes?.find((box) => typeof box.sceneObjectId === "string")
+      ?.sceneObjectId;
+  if (!id) {
+    console.warn("Offscreen scene obstacle requires a stable scene object ID.");
+    return;
+  }
+  const boxes = (message.boxes ?? []).map((box) =>
+    box.sceneObjectId === id ? box : { ...box, sceneObjectId: id }
+  );
+  const lineOfSightBoxes = (message.lineOfSightBoxes ?? []).map((box) =>
+    box.sceneObjectId === id ? box : { ...box, sceneObjectId: id }
+  );
+  const obstacle = { boxes, lineOfSightBoxes };
+  dynamicSceneObstacles.set(id, obstacle);
+  for (const simulation of simulations.values()) {
+    applyDynamicSceneObstacle(simulation, id, obstacle);
+  }
+}
+
 const pathCache = new Map();
 const MAX_PATH_CACHE_SIZE = 64;
 const PENDING_CENTRAL_SIEGE_STATE_KEYS = new Set([
@@ -1646,6 +1707,21 @@ function runOffscreenPathSlice(task) {
     pendingOffscreenPaths.delete(task.simulation);
     const simulation = task.simulation;
     if (
+      result.value === "resolved-bandit-camp-goal" &&
+      simulation.banditCampMode === "camp" &&
+      simulation.campTaskPhase === "travel" &&
+      simulation.pathGoalKey === task.goalKey &&
+      `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}` === task.goalKey &&
+      simulation.path.length > 0
+    ) {
+      const endpoint = simulation.path[simulation.path.length - 1];
+      simulation.campGoalX = endpoint.x;
+      simulation.campGoalZ = endpoint.z;
+      simulation.goalX = endpoint.x;
+      simulation.goalZ = endpoint.z;
+      simulation.pathGoalKey = `${endpoint.x.toFixed(1)}:${endpoint.z.toFixed(1)}`;
+    }
+    if (
       result.value === "blocked-village-raid-goal" &&
       simulation.pathGoalKey === task.goalKey &&
       `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}` === task.goalKey &&
@@ -1883,6 +1959,9 @@ function beginSimulation(message) {
       ? message.groundLockedY
       : null,
   };
+  for (const [id, obstacle] of dynamicSceneObstacles) {
+    applyDynamicSceneObstacle(simulation, id, obstacle);
+  }
   if (!gateDuty && isNomadOccupationGroundPatrol(simulation)) {
     simulation.pauseRemaining = state.pauseRemaining ?? state.garrisonTargetPause ?? message.pauseRemaining ?? 0;
     simulation.garrisonTargetPause = simulation.pauseRemaining;
@@ -3280,17 +3359,12 @@ function getCombatVisionRange(simulation, target) {
       );
   return Math.max(
     0,
-    baseRange +
-      (simulation.weaponType >= 2 ? 0 : target?.visibilityRange ?? 0),
+    baseRange + (target?.visibilityRange ?? 0),
   );
 }
 
 function getCombatDetectionRange(simulation, target) {
-  const visibilityBonus =
-    simulation.weaponType >= 2
-      ? target?.visibilityRange ?? 0
-      : 0;
-  return getCombatVisionRange(simulation, target) + visibilityBonus;
+  return getCombatVisionRange(simulation, target);
 }
 
 function getCombatTargetDetectionDistance(simulation, target) {
@@ -3709,7 +3783,7 @@ function updateOffscreenStuckRecovery(simulation, delta) {
   const combatAttackRange =
     simulation.weaponType >= 2
       ? getCombatVisionRange(simulation, combatTarget)
-      : getNPCMeleeAttackRange(simulation.weaponType);
+     : getNPCAttackRangeForTarget(simulation.weaponType, combatTarget?.isPlayer === true);
   const campRoutineActive =
     Number.isInteger(simulation.banditCampId) &&
     simulation.banditCampMode === "camp";
@@ -4194,7 +4268,7 @@ function selectCombatTarget(simulation) {
         const attackRange =
           simulation.weaponType >= 2
             ? getCombatVisionRange(simulation, target)
-            : getNPCMeleeAttackRange(simulation.weaponType);
+           : getNPCAttackRangeForTarget(simulation.weaponType, target.isPlayer === true);
         const isRoadsideEncounter =
           target.targetCastleId !== simulation.targetCastleId ||
           !areAlliedFactions(target.faction, simulation.faction);
@@ -4295,6 +4369,12 @@ function getFactionExpeditionGroupCombatTarget(simulation) {
   ) {
     simulation.factionExpeditionGroupTargetIndex = -1;
     simulation.factionExpeditionGroupTargetGeneration = -1;
+    return null;
+  }
+  if (
+    Math.hypot(target.x - simulation.x, target.z - simulation.z) >
+    getCombatVisionRange(simulation, null)
+  ) {
     return null;
   }
   return target;
@@ -4506,9 +4586,13 @@ function ensurePath(simulation) {
           simulation.castleTarget.x, simulation.castleTarget.z,
           simulation.centralSiegeWallExtent ?? 30,
         );
-    if (bypass) {
+    if (bypass && Math.hypot(bypass.x - simulation.x, bypass.z - simulation.z) > 1.25) {
       simulation.centralBypassX = bypass.x;
       simulation.centralBypassZ = bypass.z;
+      if (!Number.isFinite(simulation.centralPreBypassGoalX)) {
+        simulation.centralPreBypassGoalX = simulation.goalX;
+        simulation.centralPreBypassGoalZ = simulation.goalZ;
+      }
       if (simulation.goalX !== bypass.x || simulation.goalZ !== bypass.z) {
         simulation.goalX = bypass.x;
         simulation.goalZ = bypass.z;
@@ -4518,6 +4602,19 @@ function ensurePath(simulation) {
     } else {
       simulation.centralBypassX = NaN;
       simulation.centralBypassZ = NaN;
+      if (Number.isFinite(simulation.centralPreBypassGoalX)) {
+        if (
+          simulation.goalX !== simulation.centralPreBypassGoalX ||
+          simulation.goalZ !== simulation.centralPreBypassGoalZ
+        ) {
+          simulation.goalX = simulation.centralPreBypassGoalX;
+          simulation.goalZ = simulation.centralPreBypassGoalZ;
+          simulation.path = [];
+          simulation.pathGoalKey = "";
+        }
+        simulation.centralPreBypassGoalX = NaN;
+        simulation.centralPreBypassGoalZ = NaN;
+      }
     }
   }
   startOffscreenObstacleDetour(simulation);
@@ -4603,7 +4700,23 @@ function ensurePath(simulation) {
     0,
     (simulation.pathReplanRemaining ?? 0) - TICK_SECONDS,
   );
+  const fullDistance = Math.hypot(
+    simulation.goalX - simulation.x,
+    simulation.goalZ - simulation.z,
+  );
+  const segmentedLongRoute =
+    fullDistance > 80 &&
+    (isExpedition || isBanditCampOrder) &&
+    !simulation.enteredCity;
+  const nearSegmentEnd =
+    segmentedLongRoute &&
+    simulation.path.length === 1 &&
+    Math.hypot(
+      simulation.path[0].x - simulation.x,
+      simulation.path[0].z - simulation.z,
+    ) <= 1.25;
   if (
+    !nearSegmentEnd &&
     simulation.pathGoalKey === goalKey &&
     (
       simulation.pathReplanRemaining > 0 ||
@@ -4625,6 +4738,54 @@ function ensurePath(simulation) {
   ) {
     if (simulation.nomadSiegeWaitingForPath) simulation.nomadSiegeWaitingForPath = false;
     return;
+  }
+  if (segmentedLongRoute && simulation.navigation) {
+    if (
+      !centralApproach &&
+      !simulation.navigation.centralWall &&
+      !simulation.navigation.avoidPatrolBuildings &&
+      roadWaypoint(
+        simulation.x,
+        simulation.z,
+        simulation.goalX,
+        simulation.goalZ,
+        roadStep,
+      ) &&
+      isSegmentWalkable(
+        simulation.navigation,
+        simulation.x,
+        simulation.z,
+        roadStep.x,
+        roadStep.z,
+      ) &&
+      !isOffscreenLargeObstacleRoute(simulation)
+    ) {
+      simulation.pathGoalKey = goalKey;
+      simulation.path.length = 0;
+      simulation.path.push({ x: roadStep.x, z: roadStep.z });
+      simulation.pathReplanRemaining = 0.5;
+      return;
+    }
+    const segmentRatio = 36 / fullDistance;
+    const segmentGoalX =
+      simulation.x + (simulation.goalX - simulation.x) * segmentRatio;
+    const segmentGoalZ =
+      simulation.z + (simulation.goalZ - simulation.z) * segmentRatio;
+    if (
+      isSegmentWalkable(
+        simulation.navigation,
+        simulation.x,
+        simulation.z,
+        segmentGoalX,
+        segmentGoalZ,
+      )
+    ) {
+      simulation.pathGoalKey = goalKey;
+      simulation.path.length = 0;
+      simulation.path.push({ x: segmentGoalX, z: segmentGoalZ });
+      simulation.pathReplanRemaining = 0.5;
+      return;
+    }
   }
   if (
     simulation.playerRecruited &&
@@ -4652,10 +4813,6 @@ function ensurePath(simulation) {
   simulation.pathGoalKey = goalKey;
   simulation.path = [];
   if (!simulation.navigation) return;
-  const fullDistance = Math.hypot(
-    simulation.goalX - simulation.x,
-    simulation.goalZ - simulation.z,
-  );
   if (
     !centralApproach &&
     !simulation.navigation.centralWall &&
@@ -4767,15 +4924,28 @@ function* planOffscreenPath(simulation, fullDistance, isExpedition, isBanditCamp
     simulation.path = yield* calculatePath(job, true);
     if (simulation.path.length > 0) {
       const endpoint = simulation.path[simulation.path.length - 1];
+      const endpointReachesGoal = isSegmentWalkable(
+        job,
+        endpoint.x,
+        endpoint.z,
+        simulation.goalX,
+        simulation.goalZ,
+      );
+      if (
+        simulation.banditCampMode === "camp" &&
+        simulation.campTaskPhase === "travel" &&
+        !endpointReachesGoal
+      ) {
+        return "resolved-bandit-camp-goal";
+      }
       if (
         isBanditCampOrder &&
         simulation.aiState === "village-raid" &&
-        !isSegmentWalkable(job, endpoint.x, endpoint.z, simulation.goalX, simulation.goalZ)
+        !endpointReachesGoal
       ) {
         return "blocked-village-raid-goal";
       }
-      if (!job.centralWall ||
-        isSegmentWalkable(job, endpoint.x, endpoint.z, simulation.goalX, simulation.goalZ)) {
+      if (!job.centralWall || endpointReachesGoal) {
         simulation.path.push({ x: simulation.goalX, z: simulation.goalZ });
       }
     }
@@ -5793,8 +5963,8 @@ function resolvePendingCentralCitizenAttack(simulation, delta) {
     (dx * -Math.sin(simulation.heading) + dz * -Math.cos(simulation.heading)) / distance >= -0.001;
   const inRange = simulation.weaponType >= 2
     ? distance <= getCombatVisionRange(simulation, target) && hasClearRangedShot(simulation, target)
-    : distance <= getNPCMeleeAttackRange(simulation.weaponType) +
-        (simulation.weaponType === 1 ? 0.1 : 0) &&
+    : distance <= getNPCAttackRangeForTarget(simulation.weaponType, target.isPlayer === true) +
+        getNPCSpearHitTolerance(simulation.weaponType, target.isPlayer === true) &&
       Math.abs((target.groundY ?? 0) - (simulation.groundY ?? 0)) <= 0.9 &&
       (simulation.weaponType !== 1 || distance <= 1.9 || hasLineOfSight(simulation, target));
   if (forward && inRange && !crossesClosedGateGeometry(simulation, target)) {
@@ -7276,7 +7446,7 @@ function updateSimulation(simulation, delta) {
           ? (
               getCombatVisionRange(simulation, combatTarget)
             )
-          : getNPCMeleeAttackRange(simulation.weaponType);
+          : getNPCAttackRangeForTarget(simulation.weaponType, combatTarget.isPlayer === true);
       const distance = Math.hypot(
         combatTarget.x - simulation.x,
         combatTarget.z - simulation.z,
@@ -7561,7 +7731,7 @@ function updateSimulation(simulation, delta) {
         ? (
             getCombatVisionRange(simulation, target)
           )
-        : getNPCMeleeAttackRange(simulation.weaponType);
+        : getNPCAttackRangeForTarget(simulation.weaponType, target.isPlayer === true);
     const distance = Math.hypot(target.x - simulation.x, target.z - simulation.z);
     simulation.aiState = "engage";
     if (
@@ -8246,6 +8416,9 @@ function publishUpdates() {
       movementTargetZ:
         publishedPath[0]?.z ?? simulation.goalZ,
       actionCooldown: simulation.actionCooldown,
+      retaliationTargetIndex: simulation.retaliationTargetIndex,
+      retaliationTimer: simulation.retaliationTimer,
+      retaliationRevision: simulation.retaliationRevision ?? 0,
       hunger: simulation.hunger,
       corpseTimer: simulation.corpseTimer,
       fallProgress: simulation.fallProgress,
@@ -8255,6 +8428,28 @@ function publishUpdates() {
   }
   if (updates.length > 0 || actions.length > 0) {
     self.postMessage({ type: "updates", updates, actions }, transfers);
+  }
+}
+
+function syncRetaliationState(simulation, state) {
+  if (!Number.isSafeInteger(state.retaliationRevision)) return;
+  const stateRetaliationRevision = state.retaliationRevision;
+  if (
+    stateRetaliationRevision !==
+      (simulation.retaliationRevision ?? 0) ||
+    (
+      state.retaliationTargetIndex === -1 &&
+      simulation.retaliationTargetIndex >= 0
+    )
+  ) {
+    simulation.retaliationRevision = stateRetaliationRevision;
+    simulation.retaliationTargetIndex =
+      Number.isInteger(state.retaliationTargetIndex)
+        ? state.retaliationTargetIndex
+        : -1;
+    simulation.retaliationTimer = Number.isFinite(state.retaliationTimer)
+      ? Math.max(0, state.retaliationTimer)
+      : 0;
   }
 }
 
@@ -8299,27 +8494,18 @@ self.addEventListener("message", (event) => {
   } else if (message.type === "static-obstacles") {
     navigationRevision += 1;
     staticObstacles.load(message.bounds);
-  } else if (message.type === "add-scene-obstacle") {
-    navigationRevision += 1;
+    indexStaticObstacleBounds();
     for (const simulation of simulations.values()) {
-      if (!simulation.navigation) continue;
-      if (message.id) {
-        simulation.navigation.boxes = simulation.navigation.boxes.filter(
-          (box) => box.sceneObjectId !== message.id,
-        );
-        if (simulation.navigation.lineOfSightBoxes) {
-          simulation.navigation.lineOfSightBoxes = simulation.navigation.lineOfSightBoxes.filter(
-            (box) => box.sceneObjectId !== message.id,
-          );
-        }
-      }
-      simulation.navigation.boxes.push(...message.boxes);
-      if (simulation.navigation.lineOfSightBoxes) {
-        simulation.navigation.lineOfSightBoxes.push(...message.lineOfSightBoxes);
+      for (const [id, obstacle] of dynamicSceneObstacles) {
+        applyDynamicSceneObstacle(simulation, id, obstacle);
       }
     }
+  } else if (message.type === "add-scene-obstacle") {
+    navigationRevision += 1;
+    addDynamicSceneObstacle(message);
   } else if (message.type === "remove-scene-obstacle") {
     navigationRevision += 1;
+    dynamicSceneObstacles.delete(message.id);
     for (const simulation of simulations.values()) {
       if (!simulation.navigation) continue;
       if (simulation.navigation.boxes) {
@@ -8617,8 +8803,6 @@ self.addEventListener("message", (event) => {
         "villageRaidWanderZ",
         "nightStrength",
         "weaponType",
-        "retaliationTimer",
-        "retaliationTargetIndex",
         "visionRange",
         "rangedVisionRange",
         "insideOutlyingCastleIds",
@@ -8645,6 +8829,7 @@ self.addEventListener("message", (event) => {
           syncCentralGarrisonTransition(simulation, state) ||
           syncGarrisonTransition(simulation, state)
         );
+      syncRetaliationState(simulation, state);
       for (const [key, value] of Object.entries(state)) {
         if (
           value === undefined ||
@@ -8908,8 +9093,6 @@ self.addEventListener("message", (event) => {
         "expeditionSourceBypassComplete",
         "role",
         "weaponType",
-        "retaliationTimer",
-        "retaliationTargetIndex",
         "visionRange",
         "rangedVisionRange",
         "insideOutlyingCastleIds",
@@ -8925,6 +9108,7 @@ self.addEventListener("message", (event) => {
       const transitionedToGarrison =
         syncCentralGarrisonTransition(simulation, state) ||
         syncGarrisonTransition(simulation, state);
+      syncRetaliationState(simulation, state);
       for (const [key, value] of Object.entries(state)) {
         if (
           value === undefined ||
@@ -9182,11 +9366,38 @@ function updateOffscreenSimulation(simulation, delta) {
     if (zone) simulation.banditCastleApproachId = zone.id;
   }
   updateOffscreenStuckFailsafe(simulation, delta);
+  updateOutlyingExpeditionGuardHeading(simulation);
   updateNPCTorch(
     simulation,
     delta,
     simulation.nightStrength,
     simulation.isCentralDefender,
+  );
+}
+
+function updateOutlyingExpeditionGuardHeading(simulation) {
+  if (
+    !simulation.factionExpedition ||
+    !simulation.departingSource ||
+    !simulation.sourceCastleId ||
+    simulation.sourceCastleId === "central" ||
+    simulation.expeditionSourceGateOpen !== false ||
+    !simulation.insideOutlyingCastleIds?.includes(simulation.sourceCastleId) ||
+    simulation.combatActive ||
+    simulation.combatTarget?.alive ||
+    !Number.isFinite(simulation.expeditionSourceX) ||
+    !Number.isFinite(simulation.expeditionSourceZ)
+  ) return;
+  const gateLocalZ = -(simulation.expeditionSourceExtent ?? 30) - 2.05;
+  const gateX =
+    simulation.expeditionSourceX +
+    (simulation.expeditionSourceRotationSine ?? 0) * gateLocalZ;
+  const gateZ =
+    simulation.expeditionSourceZ +
+    (simulation.expeditionSourceRotationCosine ?? 1) * gateLocalZ;
+  simulation.heading = Math.atan2(
+    simulation.x - gateX,
+    simulation.z - gateZ,
   );
 }
 
@@ -9211,28 +9422,19 @@ function updateOffscreenStuckFailsafe(simulation, delta) {
     simulation.goalX - simulation.x,
     simulation.goalZ - simulation.z,
   );
-  const refugeeTravelling =
-    (simulation.refugeState === "flee" || simulation.refugeState === "outside") &&
-    distance > minimumTargetDistance;
   const combatTarget = simulation.combatTarget;
   const inCombatRange = simulation.combatActive && combatTarget?.alive &&
     Math.hypot(combatTarget.x - simulation.x, combatTarget.z - simulation.z) <=
       (simulation.weaponType >= 2
         ? getCombatVisionRange(simulation, combatTarget)
-        : getNPCMeleeAttackRange(simulation.weaponType));
-  const gateDuty = simulation.aiState === "open-gate" ||
-    simulation.aiState === "close-gate" || simulation.aiState === "repair-gate";
+        :         getNPCAttackRangeForTarget(simulation.weaponType, combatTarget.isPlayer === true));
+  const hasUnreachedGoal = Number.isFinite(simulation.goalX) && Number.isFinite(simulation.goalZ) && distance > minimumTargetDistance;
   const active = simulation.alive &&
-    Number.isFinite(distance) &&
-    distance > minimumTargetDistance &&
+    hasUnreachedGoal &&
     !inCombatRange &&
     !(isNomadCentralSiege(simulation) && simulation.nomadSiegeWaitingForPath) &&
-    (refugeeTravelling ||
-      ((!simulation.stationaryAtGoal || simulation.wallPatrolMode || gateDuty) &&
-       (simulation.taskPhase !== "act" || gateDuty) &&
-       simulation.campTaskPhase !== "act" &&
-       !(simulation.playerRecruited && simulation.aiState === "follow-player" &&
-         distance <= PLAYER_RECRUIT_FOLLOW_RANGE)));
+    !(simulation.playerRecruited && simulation.aiState === "follow-player" &&
+      distance <= PLAYER_RECRUIT_FOLLOW_RANGE);
   if (!updateNPCStuckFailsafe(
     simulation, delta, active,
     centralWallPatrol ? NPC_STUCK_MIN_MOVEMENT_DISTANCE : 0,
