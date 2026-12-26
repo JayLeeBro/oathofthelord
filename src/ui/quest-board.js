@@ -169,7 +169,8 @@ export function createQuestBoard({
         ) {
           continue;
         }
-        const behind = projected.z > 1;
+        // 以攝影機座標系判斷背後；超過遠裁切面的前方目標 NDC z 也會 > 1，不可當成背後。
+        const behind = projected.behind === true;
         let normalizedX = behind ? -projected.x : projected.x;
         let normalizedY = behind ? -projected.y : projected.y;
         const horizontalOffscreen = Math.abs(normalizedX) > 0.92;

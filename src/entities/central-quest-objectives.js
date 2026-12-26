@@ -50,6 +50,7 @@ export function getCentralQuestTargets(questId, context, results = []) {
   switch (targetKind) {
     case "outlying-castles":
       for (const castle of context.castles) {
+        if (castle.faction === "lord") continue;
         count = addTarget(
           results,
           count,

@@ -8,6 +8,7 @@ import {
 } from "../core/bandit-castle-proximity.js";
 import { StableMinHeap } from "../core/stable-min-heap.js";
 import { getCentralGateApproachWaypoint, getCentralGateLeafWidth, hasCrossedCentralGate } from "../core/central-gate-approach.js";
+import { getSquareBypassWaypoint, segmentCrossesSquare } from "../entities/expedition-route.js";
 import { runtimeTuning } from "../config/runtime-tuning.js";
 import { world } from "../config/game-config.js";
 import { chooseCitizenEscapePoint, isCitizenBanditThreat, isCentralRefugeEnemy } from "../entities/citizen-refuge.js";
@@ -4301,6 +4302,7 @@ function getFactionExpeditionGroupCombatTarget(simulation) {
 
 const roadStep = { x: 0, z: 0 };
 const centralGateApproachWaypoint = { x: 0, z: 0 };
+const centralBypassKeepCorner = { x: 0, z: 0 };
 
 function isNomadCentralSiege(simulation) {
   return simulation.nomadBandit &&
@@ -4474,6 +4476,49 @@ function ensurePath(simulation) {
     simulation.goalZ = sourceBypass.z;
     simulation.path = [];
     simulation.pathGoalKey = "";
+  }
+  const centralBypassApplies =
+    simulation.targetCastleId &&
+    simulation.targetCastleId !== "central" &&
+    !simulation.departingSource &&
+    !simulation.enteredCity &&
+    !simulation.occupationGarrison &&
+    !simulation.wallPatrolMode &&
+    !simulation.combatTarget?.alive &&
+    !(sourceBypass && !simulation.expeditionSourceBypassComplete);
+  if (centralBypassApplies) {
+    const keptCorner = Number.isFinite(simulation.centralBypassX)
+      ? centralBypassKeepCorner
+      : null;
+    if (keptCorner) {
+      keptCorner.x = simulation.centralBypassX;
+      keptCorner.z = simulation.centralBypassZ;
+    }
+    const keepCurrent =
+      keptCorner &&
+      Math.hypot(keptCorner.x - simulation.x, keptCorner.z - simulation.z) > 1.25 &&
+      !segmentCrossesSquare(simulation.x, simulation.z, keptCorner.x, keptCorner.z, simulation.centralSiegeWallExtent ?? 30) &&
+      !segmentCrossesSquare(keptCorner.x, keptCorner.z, simulation.castleTarget.x, simulation.castleTarget.z, simulation.centralSiegeWallExtent ?? 30);
+    const bypass = keepCurrent
+      ? keptCorner
+      : getSquareBypassWaypoint(
+          simulation.x, simulation.z,
+          simulation.castleTarget.x, simulation.castleTarget.z,
+          simulation.centralSiegeWallExtent ?? 30,
+        );
+    if (bypass) {
+      simulation.centralBypassX = bypass.x;
+      simulation.centralBypassZ = bypass.z;
+      if (simulation.goalX !== bypass.x || simulation.goalZ !== bypass.z) {
+        simulation.goalX = bypass.x;
+        simulation.goalZ = bypass.z;
+        simulation.path = [];
+        simulation.pathGoalKey = "";
+      }
+    } else {
+      simulation.centralBypassX = NaN;
+      simulation.centralBypassZ = NaN;
+    }
   }
   startOffscreenObstacleDetour(simulation);
   const goalKey = `${simulation.goalX.toFixed(1)}:${simulation.goalZ.toFixed(1)}`;

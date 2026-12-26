@@ -7,10 +7,24 @@ import { getNPCMaxHealth } from "../src/core/combat-stats.js";
 import {
   FACTION_EXPEDITION_POLICY,
   chooseFactionExpeditionRoute,
+  chooseFactionExpeditionTarget,
   countAliveFactionExpeditions,
   getInitialFactionExpeditionCount,
   getNextFactionExpeditionDelay,
 } from "../src/entities/faction-expedition.js";
+
+test("faction expedition target never selects a same-faction castle", () => {
+  const castles = [
+    { id: "a", faction: "lord" },
+    { id: "b", faction: "nomad" },
+    { id: "c", faction: "lord" },
+  ];
+  for (const roll of [0, 0.5, 0.999]) {
+    const target = chooseFactionExpeditionTarget(castles, "lord", () => roll);
+    assert.equal(target.faction, "nomad");
+  }
+  assert.equal(chooseFactionExpeditionTarget(castles.slice(0, 1), "lord", () => 0), null);
+});
 
 test("faction expedition policy uses the requested ranges", () => {
   assert.equal(FACTION_EXPEDITION_POLICY.initialDelaySeconds, 60);

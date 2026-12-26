@@ -60,3 +60,44 @@ test("closing an already closed quest board does not play another sound", () => 
   ui.board.close();
   assert.deepEqual(ui.sounds, []);
 });
+
+test("a target in front of the camera beyond the far plane is not treated as behind", () => {
+  const previousWindow = globalThis.window;
+  globalThis.window = { innerWidth: 1000, innerHeight: 800, devicePixelRatio: 1 };
+  try {
+    const created = [];
+    const drawn = [];
+    const dialog = new Element();
+    const board = createQuestBoard({
+      documentRoot: {
+        createElement: () => {
+          const element = new Element();
+          created.push(element);
+          return element;
+        },
+      },
+      dialog,
+      list: new Element(),
+      closeButton: new Element(),
+      targetMarkerLayer: {
+        getContext: () => ({
+          clearRect() {},
+          setTransform() {},
+          fillText: (text, x, y) => drawn.push({ text, x, y }),
+        }),
+      },
+      playPageTurnSound() {},
+    });
+    board.open([{ id: "quest", category: "目標", title: "任務", description: "說明", trackable: true }]);
+    created.find((element) => element.className === "quest-track-button").emit("click");
+    board.updateTargetMarkers(
+      [{ x: 0, y: 0, z: 0 }],
+      () => ({ x: 0.3, y: 0, z: 1.5, behind: false }),
+    );
+    assert.equal(drawn.length, 1);
+    assert.equal(drawn[0].x, 650);
+    assert.equal(drawn[0].y, 400);
+  } finally {
+    globalThis.window = previousWindow;
+  }
+});

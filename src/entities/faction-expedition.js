@@ -49,6 +49,19 @@ export function chooseFactionExpeditionRoute(
   return { source: pick(sources), target: pick(targets) };
 }
 
+export function chooseFactionExpeditionTarget(
+  castles,
+  faction,
+  randomValue = Math.random(),
+) {
+  const targets = (castles ?? []).filter((castle) => castle.faction !== faction);
+  if (targets.length === 0) return null;
+  return targets[Math.min(
+    targets.length - 1,
+    Math.floor(Math.max(0, randomValue()) * targets.length),
+  )];
+}
+
 export function countAliveFactionExpeditions(npcs, faction) {
   let count = 0;
   for (const npc of npcs ?? []) {

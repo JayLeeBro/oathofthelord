@@ -39,7 +39,7 @@ test("central quest board includes the existing victory and defeat objectives", 
   assert.equal(getCentralQuestStatus("keep-lord-alive", context).state, "failed");
 });
 
-test("territory unification targets every outlying castle", () => {
+test("territory unification skips castles already held by the lord", () => {
   const context = {
     castles: [
       { faction: "enemy", x: 8, z: 0, hallMarker: { x: 7, y: 4, z: 1 } },
@@ -56,12 +56,11 @@ test("territory unification targets every outlying castle", () => {
   assert.deepEqual(targets, [
     { x: 7, y: 4, z: 1 },
     { x: 30, y: 2, z: 0 },
-    { x: 1, y: 3, z: 0 },
     { x: -40, y: 0, z: 20 },
   ]);
-  context.castles.pop();
+  context.castles[0].faction = "lord";
   getCentralQuestTargets("unify-territory", context, targets);
-  assert.equal(targets.length, 3);
+  assert.equal(targets.length, 2);
 });
 
 test("citizen protection targets the village and lord targets the player", () => {

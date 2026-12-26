@@ -286,6 +286,7 @@ import {
 import {
   FACTION_EXPEDITION_POLICY,
   chooseFactionExpeditionRoute,
+  chooseFactionExpeditionTarget,
   countAliveFactionExpeditions,
   getInitialFactionExpeditionCount,
   getNextFactionExpeditionDelay,
@@ -605,6 +606,36 @@ function retargetExpeditionCrossingCentral(npc) {
   npc.aiState = "approach";
   npc.goalX = 0;
   npc.goalZ = gateZ - 4;
+  npc.navPath.length = 0;
+  npc.navPathPending = false;
+  npc.navPathRequestId = -1;
+  npc.navRetryTimer = 0;
+  npc.factionAttackReadyAt = elapsed;
+  return true;
+}
+
+function retargetExpeditionFromOwnCastle(npc) {
+  if (
+    Number.isInteger(npc.banditCampId) ||
+    !npc.factionExpedition ||
+    !npc.factionDeparted ||
+    !npc.targetCastleId ||
+    npc.targetCastleId === "central" ||
+    npc.enteredCity ||
+    npc.occupationGarrison ||
+    npc.playerRecruited ||
+    npc.manualSpawnKind
+  ) return false;
+  const faction = getNPCFaction(npc);
+  const castles = getFactionCastles();
+  const current = castles.find((castle) => castle.id === npc.targetCastleId);
+  if (!current || current.faction !== faction) return false;
+  const next = chooseFactionExpeditionTarget(castles, faction, random);
+  if (!next) return false;
+  npc.targetCastleId = next.id;
+  npc.combatMode = "attack-castle";
+  npc.combatActive = false;
+  npc.aiState = "approach";
   npc.navPath.length = 0;
   npc.navPathPending = false;
   npc.navPathRequestId = -1;
@@ -11152,6 +11183,7 @@ const outlyingGateRockAssignments = new Map();
 const castleExpeditionTimers = new Map();
 const pendingCastleExpeditionBatches = new Map();
 let factionExpeditionBatchSequence = 0;
+let expeditionOwnCastleRetargetTimer = 0;
 const nomadInvasionSchedule = createNomadInvasionSchedule();
 let factionExpeditionInitializationElapsed = 0;
 let factionExpeditionUpdateElapsed = 0;
@@ -12256,6 +12288,13 @@ function processFactionExpeditionInitialization(delta) {
 }
 
 function updateFactionExpeditions(delta, centralOpenDelta = delta, centralGateOpen = true) {
+  expeditionOwnCastleRetargetTimer -= delta;
+  if (expeditionOwnCastleRetargetTimer <= 0) {
+    expeditionOwnCastleRetargetTimer = 1;
+    for (const npc of npcCrowd) {
+      if (npc.alive) retargetExpeditionFromOwnCastle(npc);
+    }
+  }
   const castles = getFactionCastles();
   for (const castle of castles) {
     if (pendingCastleExpeditionBatches.has(castle.id)) continue;
@@ -14437,6 +14476,15 @@ if (typeof Worker !== "undefined") {
             hit.attacker,
             hit.damage,
           );
+          if (hit.attacker?.renderActive) {
+            const hallHitPosition = {
+              x: hit.attacker.x,
+              groundY: hit.attacker.groundY,
+              z: hit.attacker.z,
+            };
+            playWeaponSound(0, "swing", hit.attacker);
+            scheduleWeaponSound(0, "hit", hallHitPosition, false, 145);
+          }
         }
       }
     }
@@ -29585,6 +29633,8 @@ function damageOutlyingCastle(castle, attacker, damage) {
   const existingSpawnIndices = new Set();
   for (const npc of npcCrowd) {
     if (!npc.alive || npc.homeCastleId !== castle.id) continue;
+    // 跟隨領主的士兵不轉為城內守軍，保持跟隨狀態不被干擾。
+    if (npc.playerRecruited === true) continue;
     if (!npc.manualSpawnKind) existingSpawnIndices.add(npc.garrisonSpawnIndex);
     npc.faction = attackingFaction;
     npc.armyFactionLabel = getNPCFactionArmyLabel(attackingFaction);
@@ -29621,6 +29671,7 @@ function damageOutlyingCastle(castle, attacker, damage) {
   for (const npc of npcCrowd) {
     if (
       !npc.alive ||
+      npc.playerRecruited === true ||
       npc.targetCastleId !== castle.id ||
       getNPCFaction(npc) !== attackingFaction ||
       Number.isInteger(npc.banditCampId)
@@ -30074,19 +30125,16 @@ function getCentralQuestEntries() {
 function updateQuestObjectiveMarker() {
   const questId = questBoard.getTrackedQuestId();
   if (!questId) {
-    questTargetsQuestId = null;
     questTargetScratch.length = 0;
     questBoard.updateTargetMarkers(null);
     return;
   }
-  if (questTargetsQuestId !== questId) {
-    getCentralQuestTargets(
-      questId,
-      getCentralQuestContext(),
-      questTargetScratch,
-    );
-    questTargetsQuestId = questId;
-  }
+  // 每幀重算：城塞歸屬會改變（例如被領主奪回或失守），不可只依任務 ID 快取。
+  getCentralQuestTargets(
+    questId,
+    getCentralQuestContext(),
+    questTargetScratch,
+  );
   questBoard.updateTargetMarkers(questTargetScratch, projectQuestTarget);
 }
 
@@ -31227,8 +31275,9 @@ function updatePlayerTorchLight() {
 
 const npcMapMarkerPosition = new THREE.Vector3();
 const questMarkerProjection = new THREE.Vector3();
+const questMarkerView = new THREE.Vector3();
+const questMarkerResult = { x: 0, y: 0, z: 0, behind: false };
 const questTargetScratch = [];
-let questTargetsQuestId = null;
 const visibleMapProjectileInfo = { shooter: null, kind: "" };
 const visibleNPCMapMarkerOptions = {
   npcs: npcCrowd,
@@ -31260,7 +31309,13 @@ const visibleNPCMapMarkerOptions = {
 let visibleNPCMapMarkerElapsed = 0.1;
 
 function projectQuestTarget(x, y, z) {
-  return questMarkerProjection.set(x, y, z).project(camera);
+  const projected = questMarkerProjection.set(x, y, z).project(camera);
+  questMarkerResult.x = projected.x;
+  questMarkerResult.y = projected.y;
+  questMarkerResult.z = projected.z;
+  // 攝影機座標系中 z > 0 代表在鏡頭後方（NDC z 不能用來判斷，遠於遠裁切面的前方目標也會 > 1）。
+  questMarkerResult.behind = questMarkerView.set(x, y, z).applyMatrix4(camera.matrixWorldInverse).z > 0;
+  return questMarkerResult;
 }
 
 function update(delta, failsafeDelta = delta) {
