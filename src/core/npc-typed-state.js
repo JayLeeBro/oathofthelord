@@ -22,6 +22,9 @@ export const NPC_TYPED_FIELDS = Object.freeze({
     "patrolSquadId",
     "patrolFormationIndex",
     "nomadInvasionBatchId",
+    "factionExpeditionBatchId",
+    "factionExpeditionGroupTargetIndex",
+    "factionExpeditionGroupTargetGeneration",
   ],
   float64: [
     "x",

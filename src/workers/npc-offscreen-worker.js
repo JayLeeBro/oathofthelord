@@ -106,6 +106,9 @@ const SIMULATION_TYPED_FIELDS = {
     "fireSeatIndex",
     "taskTargetIndex",
     "nomadInvasionBatchId",
+    "factionExpeditionBatchId",
+    "factionExpeditionGroupTargetIndex",
+    "factionExpeditionGroupTargetGeneration",
   ],
   float64: [
     "x",
@@ -1791,6 +1794,24 @@ function beginSimulation(message) {
   const simulation = {
     ...messageData,
     ...state,
+    factionExpeditionBatchId:
+      Number.isSafeInteger(state.factionExpeditionBatchId)
+        ? state.factionExpeditionBatchId
+        : Number.isSafeInteger(messageData.factionExpeditionBatchId)
+          ? messageData.factionExpeditionBatchId
+          : -1,
+    factionExpeditionGroupTargetIndex:
+      Number.isInteger(state.factionExpeditionGroupTargetIndex)
+        ? state.factionExpeditionGroupTargetIndex
+        : Number.isInteger(messageData.factionExpeditionGroupTargetIndex)
+          ? messageData.factionExpeditionGroupTargetIndex
+          : -1,
+    factionExpeditionGroupTargetGeneration:
+      Number.isInteger(state.factionExpeditionGroupTargetGeneration)
+        ? state.factionExpeditionGroupTargetGeneration
+        : Number.isInteger(messageData.factionExpeditionGroupTargetGeneration)
+          ? messageData.factionExpeditionGroupTargetGeneration
+          : -1,
     seed: Math.max(1, (message.index + 1) * 2654435761 % 2147483647),
     route: message.combatTarget && !wallPatrolMode ? [] : route,
     patrolRoute:
@@ -3955,6 +3976,28 @@ function selectCombatTarget(simulation) {
       ["close-gate", "open-gate", "repair-gate"].includes(simulation.aiState)
     )
   ) return null;
+  const factionExpeditionGroupTarget =
+    getFactionExpeditionGroupCombatTarget(simulation);
+  if (factionExpeditionGroupTarget) {
+    if (
+      simulation.combatTarget?.index !== factionExpeditionGroupTarget.index
+    ) {
+      simulation.path = [];
+      simulation.pathGoalKey = "";
+      simulation.action = null;
+      simulation.attackTargetIndex = -1;
+      simulation.attackResolved = true;
+      simulation.attackTimer = 0;
+      simulation.goalX = factionExpeditionGroupTarget.x;
+      simulation.goalZ = factionExpeditionGroupTarget.z;
+    }
+    simulation.targetIndex = factionExpeditionGroupTarget.index;
+    simulation.actionTargetIndex = factionExpeditionGroupTarget.index;
+    simulation.combatTarget = factionExpeditionGroupTarget;
+    simulation.combatActive = true;
+    simulation.aiState = "engage";
+    return factionExpeditionGroupTarget;
+  }
   let selected = null;
   let bestDistance = Infinity;
   const wallRangedDefender =
@@ -4190,6 +4233,70 @@ function selectCombatTarget(simulation) {
     simulation.combatActive = false;
   }
   return selected;
+}
+
+function isFactionExpeditionSimulationInField(simulation) {
+  return Boolean(
+    simulation.factionExpedition &&
+    !simulation.departingSource &&
+    !simulation.enteredCity &&
+    !simulation.insideCentralCastle &&
+    !simulation.insideOutlyingCastleIds?.length &&
+    !simulation.wallPatrolMode &&
+    simulation.garrisonLevel !== "wall"
+  );
+}
+
+function isFactionExpeditionGroupCombatant(target, faction) {
+  return Boolean(
+    target?.alive &&
+    (target.role === "soldier" || target.role === "bandit") &&
+    !target.isPlayer &&
+    !target.isLordHorse &&
+    !target.enteredCity &&
+    !target.insideCentralCastle &&
+    !target.insideOutlyingCastleIds?.length &&
+    !target.onCentralWall &&
+    target.garrisonLevel !== "wall" &&
+    !areAlliedFactions(faction, target.faction)
+  );
+}
+
+function getFactionExpeditionGroupCombatTarget(simulation) {
+  if (
+    !simulation.factionExpedition ||
+    !Number.isSafeInteger(simulation.factionExpeditionBatchId) ||
+    simulation.factionExpeditionBatchId < 0 ||
+    !Number.isInteger(simulation.factionExpeditionGroupTargetIndex) ||
+    simulation.factionExpeditionGroupTargetIndex < 0
+  ) return null;
+  if (!isFactionExpeditionSimulationInField(simulation)) {
+    if (!simulation.departingSource) {
+      simulation.factionExpeditionGroupTargetIndex = -1;
+      simulation.factionExpeditionGroupTargetGeneration = -1;
+    }
+    return null;
+  }
+  const target = combatantsByIndex.get(
+    simulation.factionExpeditionGroupTargetIndex,
+  );
+  if (!target) {
+    if (hasCombatantSnapshot) {
+      simulation.factionExpeditionGroupTargetIndex = -1;
+      simulation.factionExpeditionGroupTargetGeneration = -1;
+    }
+    return null;
+  }
+  if (
+    (target.generation ?? 0) !==
+      simulation.factionExpeditionGroupTargetGeneration ||
+    !isFactionExpeditionGroupCombatant(target, simulation.faction)
+  ) {
+    simulation.factionExpeditionGroupTargetIndex = -1;
+    simulation.factionExpeditionGroupTargetGeneration = -1;
+    return null;
+  }
+  return target;
 }
 
 const roadStep = { x: 0, z: 0 };
@@ -6386,6 +6493,10 @@ function updateSimulation(simulation, delta) {
   const previousCombatTargetIndex = simulation.combatTarget?.index ?? simulation.targetIndex;
   let lockedCombatTarget =
     simulation.combatTarget || continuousDefender || retaliationTarget ||
+    (
+      simulation.factionExpedition === true &&
+      simulation.factionExpeditionGroupTargetIndex >= 0
+    ) ||
     (simulation.role === "bandit" && simulation.faction === "bandit") ||
     forcedInteriorTarget || outlyingSiegeTarget
       ? selectCombatTarget(simulation)
@@ -6445,6 +6556,11 @@ function updateSimulation(simulation, delta) {
     )
   ) {
     lockedCombatTarget = closerCombatTarget(simulation, lockedCombatTarget, retaliationTarget);
+  }
+  const factionExpeditionGroupTarget =
+    getFactionExpeditionGroupCombatTarget(simulation);
+  if (factionExpeditionGroupTarget) {
+    lockedCombatTarget = factionExpeditionGroupTarget;
   }
   if (
     simulation.isCentralDefender &&
@@ -8246,6 +8362,8 @@ self.addEventListener("message", (event) => {
       const safeOrder = order;
       for (const key of [
         "campOrderRevision", "banditCampMode", "banditSiegeRevision", "factionExpedition",
+        "factionExpeditionBatchId", "factionExpeditionGroupTargetIndex",
+        "factionExpeditionGroupTargetGeneration",
         "targetCastleId", "castleTarget", "goalX", "goalZ", "aiState",
         "sourceCastleId",
         "campRaidVillageX", "campRaidVillageZ", "gateAttackSlot",
@@ -8255,6 +8373,11 @@ self.addEventListener("message", (event) => {
         if (Object.prototype.hasOwnProperty.call(safeOrder, key)) {
           simulation[key] = safeOrder[key];
         }
+      }
+      if (safeOrder.factionExpedition !== true) {
+        simulation.factionExpeditionBatchId = -1;
+        simulation.factionExpeditionGroupTargetIndex = -1;
+        simulation.factionExpeditionGroupTargetGeneration = -1;
       }
       simulation.route = [];
       simulation.villageRaidWanderStep = null;
@@ -8434,6 +8557,9 @@ self.addEventListener("message", (event) => {
         "expeditionSourceBypassComplete",
         "role",
         "factionExpedition",
+        "factionExpeditionBatchId",
+        "factionExpeditionGroupTargetIndex",
+        "factionExpeditionGroupTargetGeneration",
         "banditSiegeRevision",
         "nomadInvasionBatchId",
         "nomadInvasionMode",

@@ -856,6 +856,95 @@ test("offscreen mounted nomads pursue at the lord horse sprint speed", () => {
   assert.ok(Math.abs(simulation.x - getHorseRidingSpeed(PLAYER_RUN_SPEED, true) * 0.5) < 1e-6);
 });
 
+test("ordinary offscreen simulations default expedition group indexes to inactive", () => {
+  const worker = createWorkerHarness(0);
+  worker.dispatch(createSimulation({ factionExpedition: false }));
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.factionExpeditionBatchId, -1);
+  assert.equal(simulation.factionExpeditionGroupTargetIndex, -1);
+  assert.equal(simulation.factionExpeditionGroupTargetGeneration, -1);
+});
+
+test("offscreen expedition members honor a field group target over nearer enemies", () => {
+  const worker = createWorkerHarness(0);
+  const groupTarget = {
+    index: 9, generation: 2, x: 40, z: 0, groundY: 0,
+    faction: "lord", alive: true, weaponType: 0, role: "soldier",
+    insideOutlyingCastleIds: [],
+  };
+  const nearerEnemy = {
+    index: 10, generation: 1, x: 5, z: 0, groundY: 0,
+    faction: "lord", alive: true, weaponType: 0, role: "soldier",
+    insideOutlyingCastleIds: [],
+  };
+  worker.dispatch(createSimulation({
+    role: "soldier",
+    faction: "frost",
+    weaponType: 0,
+    aiState: "engage",
+    factionExpedition: true,
+    factionExpeditionBatchId: 3,
+    factionExpeditionGroupTargetIndex: groupTarget.index,
+    factionExpeditionGroupTargetGeneration: groupTarget.generation,
+    departingSource: false,
+    enteredCity: false,
+    insideCentralCastle: false,
+    insideOutlyingCastleIds: [],
+    visionRange: 100,
+    combatActive: true,
+  }));
+  worker.dispatch({
+    type: "sync-combatants",
+    replace: true,
+    final: true,
+    combatants: [groupTarget, nearerEnemy],
+  });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.targetIndex, groupTarget.index);
+  assert.equal(simulation.combatTarget.index, groupTarget.index);
+});
+
+test("offscreen expedition group orders reject a reused target index", () => {
+  const worker = createWorkerHarness(0);
+  const reusedTarget = {
+    index: 9, generation: 4, x: 40, z: 0, groundY: 0,
+    faction: "lord", alive: true, weaponType: 0, role: "soldier",
+    insideOutlyingCastleIds: [],
+  };
+  const nearerEnemy = {
+    index: 10, generation: 1, x: 5, z: 0, groundY: 0,
+    faction: "lord", alive: true, weaponType: 0, role: "soldier",
+    insideOutlyingCastleIds: [],
+  };
+  worker.dispatch(createSimulation({
+    role: "soldier",
+    faction: "frost",
+    weaponType: 0,
+    aiState: "engage",
+    factionExpedition: true,
+    factionExpeditionBatchId: 3,
+    factionExpeditionGroupTargetIndex: 9,
+    factionExpeditionGroupTargetGeneration: 2,
+    departingSource: false,
+    enteredCity: false,
+    insideCentralCastle: false,
+    insideOutlyingCastleIds: [],
+    visionRange: 100,
+    combatActive: true,
+  }));
+  worker.dispatch({
+    type: "sync-combatants",
+    replace: true,
+    final: true,
+    combatants: [reusedTarget, nearerEnemy],
+  });
+  worker.tick();
+  const simulation = worker.getSimulationState(1);
+  assert.equal(simulation.factionExpeditionGroupTargetIndex, -1);
+  assert.equal(simulation.targetIndex, nearerEnemy.index);
+});
+
 test("offscreen nomad mount damage and corpse progress survive worker handoff", () => {
   const worker = createWorkerHarness();
   const mount = createNomadMountState();

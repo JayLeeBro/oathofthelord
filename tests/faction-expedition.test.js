@@ -98,6 +98,76 @@ function readMainFunction(start, next) {
   );
 }
 
+test("field attacks synchronize only within the expedition batch", () => {
+  const code = [
+    readMainFunction("isFactionExpeditionFieldMember", "isFactionExpeditionGroundTarget"),
+    readMainFunction("isFactionExpeditionGroundTarget", "getFactionExpeditionGroupTarget"),
+    readMainFunction("getFactionExpeditionGroupTarget", "issueFactionExpeditionGroupAttackOrder"),
+    readMainFunction("activateFactionExpeditionGroupTarget", "issueFactionExpeditionGroupAttackOrder"),
+    readMainFunction("issueFactionExpeditionGroupAttackOrder", "updateVisibleFactionExpedition"),
+  ].join("\n");
+  const target = {
+    index: 90, generation: 3, alive: true, role: "soldier",
+    faction: "lord", groundY: 0,
+  };
+  const members = [
+    {
+      index: 1, generation: 0, alive: true, factionExpedition: true,
+      factionExpeditionBatchId: 12, factionDeparted: true,
+      renderActive: true, targetCastleId: "enemy", navPath: [],
+    },
+    {
+      index: 2, generation: 1, alive: true, factionExpedition: true,
+      factionExpeditionBatchId: 12, factionDeparted: true,
+      renderActive: false, navPath: [],
+    },
+    {
+      index: 3, alive: true, factionExpedition: true,
+      factionExpeditionBatchId: 13, factionDeparted: true,
+      renderActive: true, navPath: [],
+    },
+  ];
+  const workerMessages = [];
+  const pending = new Map([
+    ["source", {
+      batchId: 12, faction: "frost", remaining: 2, route: {},
+    }],
+  ]);
+  const context = {
+    npcCrowd: members,
+    pendingCastleExpeditionBatches: pending,
+    npcOffscreenWorker: {
+      postMessage: (message) => workerMessages.push(message),
+    },
+    getNPCCombatTarget: (index) => index === target.index ? target : null,
+    getInsideOutlyingCastleIds: () => [],
+    isPhysicallyInsideAnyOutlyingCastle: () => false,
+    isPhysicallyInsideCity: () => false,
+    isOnWall: () => false,
+    areArmedEnemies: () => true,
+    canNPCFightTarget: () => true,
+  };
+  const issueOrder = runInNewContext(
+    `${code}\nissueFactionExpeditionGroupAttackOrder`,
+    context,
+  );
+
+  assert.equal(issueOrder(members[0], target), true);
+  assert.equal(members[0].targetIndex, target.index);
+  assert.equal(members[1].factionExpeditionGroupTargetIndex, target.index);
+  assert.equal(members[2].factionExpeditionGroupTargetIndex, undefined);
+  assert.equal(workerMessages[0].states.length, 1);
+  assert.equal(workerMessages[0].states[0].index, 2);
+  assert.equal(
+    pending.get("source").groupAttackOrder.targetIndex,
+    target.index,
+  );
+  assert.equal(
+    pending.get("source").groupAttackOrder.targetGeneration,
+    target.generation,
+  );
+});
+
 test("guard-bound expeditions engage visible enemies and resume duty when they die", () => {
   const code = [
     readMainFunction("engageVisibleGuardDutyEnemy", "updateVisibleFactionExpedition"),
@@ -444,6 +514,7 @@ test("castle timers continue independently while a faction is at its cap", () =>
     npcCrowd: npcs,
     castleExpeditionTimers: timers,
     pendingCastleExpeditionBatches: pending,
+    factionExpeditionBatchSequence: 0,
     getFactionCastles: () => castles,
     countAliveFactionExpeditions,
     chooseFactionExpeditionRoute,
@@ -473,6 +544,7 @@ test("central expedition timer counts only open-gate time and resumes without re
   const pending = new Map();
   const context = {
     npcCrowd: [], castleExpeditionTimers: timers, pendingCastleExpeditionBatches: pending,
+    factionExpeditionBatchSequence: 0,
     getFactionCastles: () => castles, countAliveFactionExpeditions,
     chooseFactionExpeditionRoute, getNextFactionExpeditionDelay,
     getInitialFactionExpeditionCount, FACTION_EXPEDITION_POLICY,
@@ -518,6 +590,31 @@ test("central expedition batches pause at a closed gate without blocking other c
   assert.equal(pending.get("central").remaining, 1);
 });
 
+test("processing a partial batch passes and retains its group attack order", () => {
+  const code = readMainFunction("processFactionExpeditionInitialization", "updateFactionExpeditions");
+  const groupAttackOrder = { targetIndex: 8, targetGeneration: 2 };
+  const pending = new Map([["source", {
+    faction: "frost",
+    remaining: 2,
+    batchId: 22,
+    route: {},
+    groupAttackOrder,
+  }]]);
+  let spawned;
+  const context = {
+    gameStarted: true,
+    pendingCastleExpeditionBatches: pending,
+    factionExpeditionInitializationElapsed: 0,
+    castleExpeditionTimers: new Map(),
+    spawnFactionExpeditionUnit: (...args) => { spawned = args; return true; },
+  };
+  runInNewContext(`${code}\nprocessFactionExpeditionInitialization(0.25);`, context);
+  assert.equal(spawned[2], 22);
+  assert.equal(spawned[3].targetIndex, 8);
+  assert.equal(pending.get("source").remaining, 1);
+  assert.equal(pending.get("source").groupAttackOrder.targetGeneration, 2);
+});
+
 test("each castle, including allied castles, uses its own expedition timer", () => {
   const code = readMainFunction("updateFactionExpeditions", "updateOutlyingGarrisonReinforcements");
   const castles = [
@@ -530,6 +627,7 @@ test("each castle, including allied castles, uses its own expedition timer", () 
     npcCrowd: [],
     castleExpeditionTimers: new Map([["central", 300], ["allied", 450], ["enemy", 600]]),
     pendingCastleExpeditionBatches: pending,
+    factionExpeditionBatchSequence: 0,
     getFactionCastles: () => castles,
     countAliveFactionExpeditions, chooseFactionExpeditionRoute,
     getNextFactionExpeditionDelay, getInitialFactionExpeditionCount,
@@ -542,12 +640,16 @@ test("each castle, including allied castles, uses its own expedition timer", () 
   assert.equal(pending.size, 0);
   runInNewContext("updateFactionExpeditions(1);", context);
   assert.equal(pending.get("central").route.source.id, "central");
+  const centralBatchId = pending.get("central").batchId;
+  assert.ok(Number.isSafeInteger(centralBatchId));
   assert.equal(pending.has("allied"), false);
   runInNewContext("updateFactionExpeditions(150);", context);
   assert.equal(pending.get("allied").route.source.id, "allied");
+  assert.notEqual(pending.get("allied").batchId, centralBatchId);
   assert.equal(pending.has("enemy"), false);
   runInNewContext("updateFactionExpeditions(150);", context);
   assert.equal(pending.get("enemy").route.source.id, "enemy");
+  assert.notEqual(pending.get("enemy").batchId, pending.get("allied").batchId);
 });
 
 test("outer castles keep independent random cycles while the central gate is closed", () => {
@@ -562,6 +664,7 @@ test("outer castles keep independent random cycles while the central gate is clo
   const values = [0, 0, 0.5, 0.6, 0, 0, 0.5, 0.3];
   const context = {
     npcCrowd: [], castleExpeditionTimers: timers, pendingCastleExpeditionBatches: pending,
+    factionExpeditionBatchSequence: 0,
     getFactionCastles: () => castles, countAliveFactionExpeditions,
     chooseFactionExpeditionRoute, getNextFactionExpeditionDelay,
     getInitialFactionExpeditionCount, FACTION_EXPEDITION_POLICY,
@@ -655,6 +758,7 @@ test("a castle batch retargets from the same source if its target becomes friend
     { id: "ally", faction: "lord" },
     { id: "enemy", faction: "frost" },
   ];
+  const groupTarget = { index: 9, generation: 1, alive: true };
   let spawned;
   const context = {
     npcCrowd: [], FACTION_EXPEDITION_POLICY, countAliveFactionExpeditions,
@@ -668,12 +772,21 @@ test("a castle batch retargets from the same source if its target becomes friend
     },
     getFactionRole: () => "soldier", getFactionArmyName: () => "lord",
     getExpeditionSourceExitTarget: () => ({ x: 1, z: 1 }),
+    getNPCCombatTarget: (index) => index === groupTarget.index ? groupTarget : null,
+    isFactionExpeditionGroundTarget: () => true,
     registerOffscreenNPCSimulation() {}, setNPCThought() {}, random: () => 0,
     console,
     oldRoute: { source: castles[0], target: castles[1] },
   };
-  assert.equal(runInNewContext(`${code}\nspawnFactionExpeditionUnit("lord", oldRoute);`, context), true);
+  assert.equal(runInNewContext(
+    `${code}\nspawnFactionExpeditionUnit("lord", oldRoute, 44, {
+      targetIndex: 9, targetGeneration: 1,
+    });`,
+    context,
+  ), true);
   assert.equal(spawned.sourceCastleId, "home");
+  assert.equal(spawned.factionExpeditionBatchId, 44);
+  assert.equal(spawned.factionExpeditionGroupTargetIndex, 9);
   assert.equal(spawned.options.targetCastleId, "enemy");
 });
 

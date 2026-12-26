@@ -237,22 +237,35 @@ test("horse hits apply hostile damage without reducing the lord's health", () =>
   const end = source.indexOf("\nfunction isProjectileSegmentBlocked(", start);
   assert.ok(start >= 0 && end > start);
   let health = 100;
+  let bloodEffects = 0;
   const player = { health: 100 };
   const context = {
-    lordHorseLifecycle: { damage(amount) { health -= amount; } },
+    lordHorseLifecycle: {
+      damage(amount) {
+        if (!Number.isFinite(amount) || amount <= 0 || health <= 0) return false;
+        health -= amount;
+        return true;
+      },
+    },
     areOpposingFactions: (attacker) => attacker.faction === "bandit",
-    spawnBloodEffect() {},
+    spawnBloodEffect() { bloodEffects += 1; },
   };
   runInNewContext(source.slice(start, end), context);
   const horse = { isLordHorse: true, alive: true };
   context.applyNPCDamage({ faction: "lord" }, horse, 10);
   assert.equal(health, 100);
+  assert.equal(bloodEffects, 0);
   horse.invulnerable = true;
   context.applyNPCDamage({ faction: "bandit" }, horse, 25);
   assert.equal(health, 100);
+  assert.equal(bloodEffects, 0);
   horse.invulnerable = false;
   context.applyNPCDamage({ faction: "bandit" }, horse, 25);
   assert.equal(health, 75);
+  assert.equal(bloodEffects, 1);
+  context.applyNPCDamage({ faction: "bandit" }, horse, 0);
+  assert.equal(health, 75);
+  assert.equal(bloodEffects, 1);
   assert.equal(player.health, 100);
 });
 

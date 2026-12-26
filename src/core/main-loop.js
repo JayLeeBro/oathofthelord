@@ -10582,6 +10582,9 @@ function spawnFactionNPC(role, x, z, options = {}) {
     nearestCombatScanTimer: 0,
     nearestCombatTargetIndex: -1,
     factionExpedition: false,
+    factionExpeditionBatchId: -1,
+    factionExpeditionGroupTargetIndex: -1,
+    factionExpeditionGroupTargetGeneration: -1,
     factionDeparted: false,
     sourceCastleId: null,
     factionAttackReadyAt: 0,
@@ -11148,6 +11151,7 @@ const outlyingGarrisonReplenishmentTimers = new Map(
 const outlyingGateRockAssignments = new Map();
 const castleExpeditionTimers = new Map();
 const pendingCastleExpeditionBatches = new Map();
+let factionExpeditionBatchSequence = 0;
 const nomadInvasionSchedule = createNomadInvasionSchedule();
 let factionExpeditionInitializationElapsed = 0;
 let factionExpeditionUpdateElapsed = 0;
@@ -11292,7 +11296,12 @@ function findFactionExpeditionSpawnPosition(castle) {
   return null;
 }
 
-function spawnFactionExpeditionUnit(faction, selectedRoute = null) {
+function spawnFactionExpeditionUnit(
+  faction,
+  selectedRoute = null,
+  batchId = -1,
+  groupAttackOrder = null,
+) {
   const castles = getFactionCastles();
   const factionCount = new Set(
     castles.map((castle) => castle.faction),
@@ -11385,6 +11394,21 @@ function spawnFactionExpeditionUnit(faction, selectedRoute = null) {
     return false;
   }
   npc.factionExpedition = true;
+  npc.factionExpeditionBatchId = batchId;
+  const groupAttackTarget = groupAttackOrder
+    ? getNPCCombatTarget(groupAttackOrder.targetIndex)
+    : null;
+  if (
+    groupAttackOrder &&
+    groupAttackTarget?.alive &&
+    (groupAttackTarget.generation ?? 0) ===
+      groupAttackOrder.targetGeneration &&
+    isFactionExpeditionGroundTarget(npc, groupAttackTarget)
+  ) {
+    npc.factionExpeditionGroupTargetIndex = groupAttackOrder.targetIndex;
+    npc.factionExpeditionGroupTargetGeneration =
+      groupAttackOrder.targetGeneration;
+  }
   npc.sourceCastleId = route.source.id;
   npc.factionDeparted = false;
   npc.factionAttackReadyAt = Infinity;
@@ -11552,6 +11576,11 @@ function applyBanditCampOrder(npc, order) {
   npc.campOrderRevision = order.campOrderRevision;
   npc.targetCastleId = order.targetCastleId;
   npc.factionExpedition = order.factionExpedition;
+  if (!npc.factionExpedition) {
+    npc.factionExpeditionBatchId = -1;
+    npc.factionExpeditionGroupTargetIndex = -1;
+    npc.factionExpeditionGroupTargetGeneration = -1;
+  }
   npc.factionDeparted = order.factionDeparted;
   npc.sourceCastleId = null;
   npc.factionAttackReadyAt = 0;
@@ -11597,6 +11626,9 @@ function issueBanditCampOrder(camp, npc, mode) {
     banditCampMode: orderMode,
     targetCastleId: castleRaid ? npc.targetCastleId : null,
     factionExpedition: false,
+    factionExpeditionBatchId: -1,
+    factionExpeditionGroupTargetIndex: -1,
+    factionExpeditionGroupTargetGeneration: -1,
     factionDeparted: false,
     sourceCastleId: null,
     factionAttackReadyAt: castleRaid ? elapsed : 0,
@@ -11872,6 +11904,9 @@ function assignBanditCastleSiege(npc, zone) {
   npc.banditSiegeRevision = (npc.banditSiegeRevision ?? 0) + 1;
   if (Number.isInteger(npc.banditCampId) || Number.isInteger(npc.nomadInvasionBatchId)) {
     npc.factionExpedition = false;
+    npc.factionExpeditionBatchId = -1;
+    npc.factionExpeditionGroupTargetIndex = -1;
+    npc.factionExpeditionGroupTargetGeneration = -1;
     npc.factionDeparted = false;
   }
   npc.sourceCastleId = null;
@@ -12105,6 +12140,9 @@ function updateNomadInvasionBatch(batch, delta) {
     for (const npc of members) {
       npc.targetCastleId = null;
       npc.factionExpedition = false;
+      npc.factionExpeditionBatchId = -1;
+      npc.factionExpeditionGroupTargetIndex = -1;
+      npc.factionExpeditionGroupTargetGeneration = -1;
       npc.factionDeparted = false;
       npc.centralPostCombatOrder = false;
       npc.combatMode = null;
@@ -12193,7 +12231,12 @@ function processFactionExpeditionInitialization(delta) {
     break;
   }
   if (!batch) return;
-  if (!spawnFactionExpeditionUnit(batch.faction, batch.route)) {
+  if (!spawnFactionExpeditionUnit(
+    batch.faction,
+    batch.route,
+    batch.batchId,
+    batch.groupAttackOrder,
+  )) {
     pendingCastleExpeditionBatches.delete(castleId);
     castleExpeditionTimers.set(
       castleId,
@@ -12248,6 +12291,7 @@ function updateFactionExpeditions(delta, centralOpenDelta = delta, centralGateOp
       pendingCastleExpeditionBatches.set(castle.id, {
         faction: castle.faction,
         remaining: getInitialFactionExpeditionCount(random()),
+        batchId: ++factionExpeditionBatchSequence,
         route,
       });
     } else {
@@ -13248,6 +13292,13 @@ function getInsideOutlyingCastleIds(npc) {
     .map((castle) => castle.id);
 }
 
+function isPhysicallyInsideAnyOutlyingCastle(npc) {
+  for (const castle of outlyingCastles) {
+    if (isPhysicallyInsideOutlyingCastle(castle, npc)) return true;
+  }
+  return false;
+}
+
 function getClosedOutlyingCastleIds() {
   return outlyingCastles
     .filter((castle) =>
@@ -13792,6 +13843,20 @@ if (typeof Worker !== "undefined") {
         ? npc.campCurrentOrder : null;
       const staleNomadOrder = applyNPCOffscreenState(npc, update.state);
       if (gameOver) return;
+      const groupAttackTargetIndex =
+        staleNomadOrder && npc.targetCastleId
+          ? -1
+          : update.state?.combatTarget?.index ??
+            update.state?.actionTargetIndex ??
+            update.state?.targetIndex;
+      const groupAttackTarget =
+        groupAttackTargetIndex >= 0
+          ? getNPCCombatTarget(groupAttackTargetIndex)
+          : null;
+      const hasGroupAttackTarget =
+        groupAttackTarget?.alive &&
+        areArmedEnemies(npc, groupAttackTarget) &&
+        canNPCFightTarget(npc, groupAttackTarget);
       if (staleCampOrder) applyBanditCampOrder(npc, staleCampOrder);
       const previousX = npc.x;
       const previousZ = npc.z;
@@ -13872,6 +13937,9 @@ if (typeof Worker !== "undefined") {
           npc.factionAttackReadyAt =
             elapsed + 0.5 + (Math.abs(npc.index) % 12) * 0.35;
         }
+      }
+      if (hasGroupAttackTarget) {
+        issueFactionExpeditionGroupAttackOrder(npc, groupAttackTarget);
       }
       if (npc.targetCastleId) {
         const wasInsideCity = npc.enteredCity;
@@ -15183,6 +15251,11 @@ function getNPCOffscreenState(npc) {
     torchDrawTimer: npc.torchDrawTimer,
     nightStrength,
     factionExpedition: npc.factionExpedition,
+    factionExpeditionBatchId: npc.factionExpeditionBatchId,
+    factionExpeditionGroupTargetIndex:
+      npc.factionExpeditionGroupTargetIndex,
+    factionExpeditionGroupTargetGeneration:
+      npc.factionExpeditionGroupTargetGeneration,
     attackResolved: npc.attackResolved,
     attackTargetIndex: npc.attackTargetIndex,
     targetIndex: npc.targetIndex,
@@ -15551,6 +15624,9 @@ function syncOffscreenNPCWorld() {
   let expiredOffscreenStates;
   const offscreenStates = npcCrowd.filter((npc) => {
     if (npc.renderActive) return false;
+    if (npc.factionExpeditionGroupTargetIndex >= 0) {
+      getFactionExpeditionGroupTarget(npc);
+    }
     if (!isExpiredNPCCorpse(npc)) return true;
     if (!npc.offscreenCorpseRemovalSent) {
       if (!expiredOffscreenStates) expiredOffscreenStates = [];
@@ -15662,6 +15738,11 @@ function syncOffscreenNPCWorld() {
           corpseTimer: npc.corpseTimer,
           fallProgress: npc.fallProgress,
           manualSpawnKind: npc.manualSpawnKind,
+          factionExpeditionBatchId: npc.factionExpeditionBatchId,
+          factionExpeditionGroupTargetIndex:
+            npc.factionExpeditionGroupTargetIndex,
+          factionExpeditionGroupTargetGeneration:
+            npc.factionExpeditionGroupTargetGeneration,
           playerRecruited: npc.playerRecruited === true,
           playerRecruitSiegeTarget: getPlayerRecruitSiegeTarget(npc),
           outlyingRecruitRockAssignment: getOffscreenRecruitRockAssignment(npc),
@@ -18425,6 +18506,146 @@ function engageVisibleGuardDutyEnemy(npc, delta, advanceTimer = false) {
   return true;
 }
 
+function isFactionExpeditionFieldMember(npc) {
+  return Boolean(
+    npc?.alive &&
+    npc.factionExpedition === true &&
+    npc.factionDeparted === true &&
+    !npc.enteredCity &&
+    !isPhysicallyInsideCity(npc) &&
+    !isOnWall(npc) &&
+    npc.garrisonLevel !== "wall" &&
+    !isPhysicallyInsideAnyOutlyingCastle(npc)
+  );
+}
+
+function isFactionExpeditionGroundTarget(npc, target) {
+  return Boolean(
+    target?.alive &&
+    (target.role === "soldier" || target.role === "bandit") &&
+    !target.isPlayer &&
+    !target.isLordHorse &&
+    !target.enteredCity &&
+    !isOnWall(target) &&
+    target.garrisonLevel !== "wall" &&
+    !isPhysicallyInsideCity(target) &&
+    !isPhysicallyInsideAnyOutlyingCastle(target) &&
+    areArmedEnemies(npc, target) &&
+    canNPCFightTarget(npc, target)
+  );
+}
+
+function getFactionExpeditionGroupTarget(npc) {
+  if (
+    !npc.factionExpedition ||
+    !Number.isSafeInteger(npc.factionExpeditionBatchId) ||
+    npc.factionExpeditionBatchId < 0 ||
+    !Number.isInteger(npc.factionExpeditionGroupTargetIndex) ||
+    npc.factionExpeditionGroupTargetIndex < 0
+  ) return null;
+  if (
+    npc.factionDeparted &&
+    !isFactionExpeditionFieldMember(npc)
+  ) {
+    npc.factionExpeditionGroupTargetIndex = -1;
+    npc.factionExpeditionGroupTargetGeneration = -1;
+    return null;
+  }
+  const target = getNPCCombatTarget(
+    npc.factionExpeditionGroupTargetIndex,
+  );
+  if (
+    !isFactionExpeditionGroundTarget(npc, target) ||
+    (target.generation ?? 0) !==
+      npc.factionExpeditionGroupTargetGeneration
+  ) {
+    npc.factionExpeditionGroupTargetIndex = -1;
+    npc.factionExpeditionGroupTargetGeneration = -1;
+    return null;
+  }
+  return target;
+}
+
+function activateFactionExpeditionGroupTarget(member, target) {
+  if (!isFactionExpeditionFieldMember(member)) return false;
+  if (member.targetIndex !== target.index) {
+    member.retaliationTargetIndex = -1;
+    member.retaliationTimer = 0;
+    member.attackTargetIndex = -1;
+    member.attackResolved = true;
+    member.attackTimer = 0;
+    if (Array.isArray(member.navPath)) member.navPath.length = 0;
+    member.navPathPending = false;
+    member.navPathRequestId = -1;
+    member.navRetryTimer = 0;
+  }
+  member.targetIndex = target.index;
+  member.actionTargetIndex = target.index;
+  member.combatActive = true;
+  member.aiState = "engage";
+  if (member.targetCastleId) member.combatMode = "attack-castle";
+  return true;
+}
+
+function issueFactionExpeditionGroupAttackOrder(npc, target) {
+  if (
+    !npc.factionExpedition ||
+    !Number.isSafeInteger(npc.factionExpeditionBatchId) ||
+    npc.factionExpeditionBatchId < 0
+  ) return false;
+  if (
+    !isFactionExpeditionFieldMember(npc) ||
+    !isFactionExpeditionGroundTarget(npc, target)
+  ) return false;
+  const batchId = npc.factionExpeditionBatchId;
+  const targetGeneration = target.generation ?? 0;
+  if (
+    npc.factionExpeditionGroupTargetIndex === target.index &&
+    npc.factionExpeditionGroupTargetGeneration === targetGeneration
+  ) return false;
+
+  for (const [castleId, batch] of pendingCastleExpeditionBatches) {
+    if (batch.batchId === batchId) {
+      pendingCastleExpeditionBatches.set(castleId, {
+        ...batch,
+        groupAttackOrder: {
+          targetIndex: target.index,
+          targetGeneration,
+        },
+      });
+      break;
+    }
+  }
+
+  const workerStates = [];
+  for (const member of npcCrowd) {
+    if (
+      !member.alive ||
+      member.factionExpedition !== true ||
+      member.factionExpeditionBatchId !== batchId
+    ) continue;
+    member.factionExpeditionGroupTargetIndex = target.index;
+    member.factionExpeditionGroupTargetGeneration = targetGeneration;
+    activateFactionExpeditionGroupTarget(member, target);
+    if (!member.renderActive) {
+      workerStates.push({
+        index: member.index,
+        generation: member.generation ?? 0,
+        factionExpeditionBatchId: batchId,
+        factionExpeditionGroupTargetIndex: target.index,
+        factionExpeditionGroupTargetGeneration: targetGeneration,
+      });
+    }
+  }
+  if (workerStates.length > 0) {
+    npcOffscreenWorker?.postMessage({
+      type: "sync-states",
+      states: workerStates,
+    });
+  }
+  return true;
+}
+
 function updateVisibleFactionExpedition(npc, delta) {
   if (!npc.alive || !npc.factionExpedition || !npc.renderActive) return false;
   tryAssignPostCombatCentralSiege(npc);
@@ -18559,6 +18780,19 @@ function updateVisibleFactionExpedition(npc, delta) {
       npc.moving = false;
       npc.movementState = "idle";
     }
+    return true;
+  }
+  const squadTarget = npc.factionExpedition &&
+    Number.isSafeInteger(npc.factionExpeditionBatchId) &&
+    npc.factionExpeditionBatchId >= 0 &&
+    Number.isInteger(npc.factionExpeditionGroupTargetIndex) &&
+    npc.factionExpeditionGroupTargetIndex >= 0 &&
+    npc.factionDeparted
+    ? getFactionExpeditionGroupTarget(npc)
+    : null;
+  if (squadTarget) {
+    activateFactionExpeditionGroupTarget(npc, squadTarget);
+    engageNPC(npc, squadTarget, delta, squadTarget);
     return true;
   }
   const retainedCombatTarget =
@@ -22718,6 +22952,7 @@ function finishGuardHit(hit, target, blocked) {
       }],
     });
   }
+  return true;
 }
 
 function handleGuardResult(result) {
@@ -22871,8 +23106,9 @@ function getNomadMountEscapeGoal(rider, attacker) {
 function applyNPCDamage(attacker, target, damage, spawnEffects = true, projectileHit = false, blocked = false) {
   if (target.isLordHorse) {
     if (!target.alive || target.invulnerable || !areOpposingFactions(attacker, target)) return;
-    if (spawnEffects) spawnBloodEffect(attacker, target);
-    lordHorseLifecycle.damage(damage);
+    if (lordHorseLifecycle.damage(damage) && spawnEffects) {
+      spawnBloodEffect(attacker, target);
+    }
     return;
   }
   if (target.isPlayer) {
@@ -23092,15 +23328,16 @@ function isProjectileSegmentBlocked(startX, startY, startZ, endX, endY, endZ, ga
 }
 
 function damageNomadMountedHorse(attacker, rider, damage) {
-  if (rider.mount?.phase !== "mounted") return;
+  if (rider.mount?.phase !== "mounted") return false;
   if (damage >= rider.mount.health) {
-    nomadMountCorpses.add(rider, damage, corpseLifetime);
+    const corpse = nomadMountCorpses.add(rider, damage, corpseLifetime);
+    if (corpse.state.phase !== "dead") return false;
     if (rider.nomadHorseVisible) {
       nomadHorseInstances.hide(rider.index);
       rider.nomadHorseVisible = false;
     }
-  } else {
-    damageNomadMount(rider.mount, damage, corpseLifetime);
+  } else if (!damageNomadMount(rider.mount, damage, corpseLifetime)) {
+    return false;
   }
   spawnBloodEffect(attacker, rider);
   if (!rider.renderActive && npcOffscreenWorker) {
@@ -23828,8 +24065,18 @@ function updateVisibleNomadArcherOrbit(npc, target, delta) {
   npc.attackResolved = false;
 }
 
-function engageNPC(npc, target, delta) {
-  const nearest = getNearestVisibleCombatTarget(npc, target, delta);
+function engageNPC(npc, target, delta, forcedGroupTarget = null) {
+  const groupTarget = forcedGroupTarget ??
+    (npc.factionExpedition &&
+      Number.isSafeInteger(npc.factionExpeditionBatchId) &&
+      npc.factionExpeditionBatchId >= 0 &&
+      Number.isInteger(npc.factionExpeditionGroupTargetIndex) &&
+      npc.factionExpeditionGroupTargetIndex >= 0 &&
+      npc.factionDeparted
+      ? getFactionExpeditionGroupTarget(npc)
+      : null);
+  const nearest = groupTarget ??
+    getNearestVisibleCombatTarget(npc, target, delta);
   if (nearest.index !== target.index) {
     target = nearest;
     npc.targetIndex = target.index;
@@ -23847,6 +24094,16 @@ function engageNPC(npc, target, delta) {
     npc.navPathPending = false;
     npc.navPathRequestId = -1;
     npc.navRetryTimer = 0;
+  }
+  if (
+    !forcedGroupTarget &&
+    npc.factionExpedition &&
+    Number.isSafeInteger(npc.factionExpeditionBatchId) &&
+    npc.factionExpeditionBatchId >= 0 &&
+    isFactionExpeditionFieldMember(npc) &&
+    isFactionExpeditionGroundTarget(npc, target)
+  ) {
+    issueFactionExpeditionGroupAttackOrder(npc, target);
   }
   if (isMeleeWallTarget(npc, target)) {
     npc.targetIndex = -1;
@@ -29280,6 +29537,15 @@ function updateOutlyingCastleAttack(npc, delta) {
       npc.attackResolved = true;
       npc.attackTargetIndex = -1;
       setNPCThought(npc, `進攻${castle.name}領主大廳！`, 1.5);
+      if (npc.renderActive) {
+        const hitPosition = {
+          x: npc.x,
+          groundY: npc.groundY,
+          z: npc.z,
+        };
+        playWeaponSound(0, "swing", npc);
+        scheduleWeaponSound(0, "hit", hitPosition, false, 145);
+      }
     }
   }
   return true;

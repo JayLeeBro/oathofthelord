@@ -611,6 +611,7 @@ test("player sword damages the horse without damaging its rider and retains the 
   rider.mount.health = 20;
   const hidden = [];
   const messages = [];
+  let bloodEffects = 0;
   const corpses = createNomadMountCorpses({
     getWorker: () => null, isVisible: () => true, draw() {}, hide() {},
   });
@@ -624,17 +625,25 @@ test("player sword damages the horse without damaging its rider and retains the 
     damageNomadMount, nomadMountCorpses: corpses, corpseLifetime: 3,
     nomadHorseInstances: { hide: (index) => hidden.push(index) },
     npcOffscreenWorker: { postMessage: (message) => messages.push(message) },
-    window: { setTimeout() {} }, playWeaponSound() {}, showToast() {}, spawnBloodEffect() {},
+    window: { setTimeout() {} }, playWeaponSound() {}, showToast() {},
+    spawnBloodEffect() { bloodEffects += 1; },
     resolveCombatHit() { throw new Error("The rider must not receive the horse's damage."); },
   };
-  runInNewContext(`${mountDamageCode}\n${attackCode}\nthis.attack = attackWithPlayerSword;`, context);
+  runInNewContext(
+    `${mountDamageCode}\n${attackCode}\nthis.attack = attackWithPlayerSword; this.damageMount = damageNomadMountedHorse;`,
+    context,
+  );
   context.attack();
   assert.equal(rider.mount.health, 2);
   assert.equal(rider.health, 80);
+  assert.equal(bloodEffects, 1);
   context.playerAttackCooldown = 0;
   context.attack();
   assert.equal(rider.health, 80);
   assert.equal(rider.mount.phase, "dead");
+  assert.equal(bloodEffects, 2);
+  assert.equal(context.damageMount({ x: -1, z: 0 }, rider, 10), false);
+  assert.equal(bloodEffects, 2);
   assert.equal(rider.mountDetached, true);
   assert.deepEqual(hidden, [rider.index]);
   assert.equal(messages.length, 2);

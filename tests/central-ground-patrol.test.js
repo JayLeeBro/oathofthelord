@@ -278,6 +278,60 @@ test("outlying attackers pursue the hall after entry even if the gate closes", (
   assert.equal(npc.aiState, "approach");
 });
 
+test("only visible outlying hall attacks play swing and hit sounds", () => {
+  for (const renderActive of [true, false]) {
+    const start = source.indexOf("function updateOutlyingCastleAttack(");
+    const end = source.indexOf("\nfunction damageOutlyingCastle(", start);
+    const castle = {
+      id: "outer", faction: "lord", gateDestroyed: false,
+      gateOpenAmount: 0, gateHealth: 100, health: 100,
+    };
+    const npc = {
+      targetCastleId: "outer", enteredCity: true, renderActive,
+      role: "soldier", weaponType: 0, primaryWeaponType: 0,
+      gateAttackSlot: 0, gateAttackCooldown: 0, guardTimer: 0,
+      targetIndex: -1, x: 0, z: 0, groundY: 0,
+    };
+    const sounds = [];
+    let damage = 0;
+    const context = {
+      npc,
+      outlyingCastlesById: new Map([["outer", castle]]),
+      npcCrowd: [],
+      findVisibleArmedEnemy: () => null,
+      isPhysicallyInsideOutlyingCastle: () => true,
+      forEachNearbyNPC() {},
+      getNPCBaseVisionRange: () => 28,
+      illuminatedVisibilityRange: 0,
+      getOutlyingHallAttackPosition: () => ({ x: 0, z: 0 }),
+      castleAttackColumnCount: 1,
+      castleAttackSlotSpacing: 1,
+      castleAttackRankSpacing: 1,
+      moveNPCTo: () => 1,
+      damageOutlyingCastle: (_castle, _attacker, amount) => { damage += amount; },
+      getNPCAttackDamage: () => 10,
+      random: () => 0,
+      npcAttackDuration: 0.5,
+      setNPCThought() {},
+      playWeaponSound: (...args) => sounds.push(["play", ...args]),
+      scheduleWeaponSound: (...args) => sounds.push(["schedule", ...args]),
+    };
+    runInNewContext(
+      `${source.slice(start, end)}\nupdateOutlyingCastleAttack(npc, 0.1);`,
+      context,
+    );
+    assert.equal(damage, 10);
+    assert.equal(sounds.length, renderActive ? 2 : 0);
+    if (renderActive) {
+      assert.deepEqual(sounds.map((sound) => [sound[0], sound[2]]), [
+        ["play", "swing"],
+        ["schedule", "hit"],
+      ]);
+      assert.equal(sounds[1][5], 145);
+    }
+  }
+});
+
 test("outlying attackers engage visible ground defenders on their way to the hall", () => {
   const start = source.indexOf("function updateOutlyingCastleAttack(");
   const end = source.indexOf("\nfunction damageOutlyingCastle(", start);
