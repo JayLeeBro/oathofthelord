@@ -141,7 +141,7 @@ export const npcRunStates = Object.freeze([
 
 export const dayNight = Object.freeze({
   phaseDurationSeconds: 180,
-  initialPhase: 0.75,
+  initialPhase: 0.25,
 });
 
 export const weather = Object.freeze({
